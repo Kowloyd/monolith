@@ -1,0 +1,5 @@
+# DSP tests: plain C++ executable, no test framework to download.
+add_executable (monolith_tests TestMain.cpp)
+target_link_libraries (monolith_tests PRIVATE monolith::matter monolith::events monolith::analog)
+target_compile_options (monolith_tests PRIVATE ${MONOLITH_WARNINGS})
+add_test (NAME monolith_tests COMMAND monolith_tests)

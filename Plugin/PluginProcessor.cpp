@@ -1,0 +1,927 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "monolith/core/SoftClip.h"
+
+#include <cmath>
+
+using namespace monolith::matter;
+using namespace monolith::events;
+
+namespace
+{
+juce::StringArray materialNames()
+{
+    juce::StringArray s;
+    for (const auto& m : materialTable())
+        s.add (m.name);
+    return s;
+}
+
+// LFO sync divisions, length in beats (0 = free running).
+struct SyncDivision { const char* name; double beats; };
+constexpr SyncDivision kSyncDivisions[] = {
+    { "Free", 0.0 }, { "4 Bars", 16.0 }, { "2 Bars", 8.0 }, { "1 Bar", 4.0 }, { "1/2", 2.0 }, { "1/4", 1.0 },
+    { "1/8", 0.5 }, { "1/16", 0.25 }, { "1/4 T", 2.0 / 3.0 }, { "1/8 T", 1.0 / 3.0 }, { "1/16 T", 1.0 / 6.0 },
+    { "1/4 D", 1.5 }, { "1/8 D", 0.75 },
+};
+constexpr int kNumSyncDivisions = (int) (sizeof (kSyncDivisions) / sizeof (kSyncDivisions[0]));
+
+template <typename Enum, typename NameFn>
+juce::StringArray enumNames (Enum count, NameFn nameOf)
+{
+    juce::StringArray s;
+    for (int i = 0; i < static_cast<int> (count); ++i)
+        s.add (nameOf (static_cast<Enum> (i)));
+    return s;
+}
+
+// Analog section parameters: id suffix (after "e1.an."), in a fixed order used by readAnalog().
+enum AnField
+{
+    O1Oct, O1Semi, O1Fine, O1Level, O1Saw, O1Tri, O1Pulse, O1Pw,
+    O2Oct, O2Semi, O2Fine, O2Level, O2Saw, O2Tri, O2Pulse, O2Pw,
+    Sync, Sub, SubOct, Noise, NoiseColor,
+    PmO2Pitch, PmO2Pw, PmO2Cutoff, PmEnvPitch, PmEnvPw,
+    Cutoff, Reso, Drive, KeyTrack, EnvAmt,
+    FA, FD, FS, FR, AA, AD, AS, AR,
+    Velocity, Drift, Retrigger, Spread, Level,
+    BodyDrive, Direct, Strike,
+    AnFieldCount
+};
+
+const char* const kAnFields[AnFieldCount] = {
+    "osc1.octave", "osc1.semitone", "osc1.fine", "osc1.level", "osc1.saw", "osc1.tri", "osc1.pulse", "osc1.pw",
+    "osc2.octave", "osc2.semitone", "osc2.fine", "osc2.level", "osc2.saw", "osc2.tri", "osc2.pulse", "osc2.pw",
+    "sync", "sub", "sub.octave", "noise", "noise.color",
+    "pm.osc2.pitch", "pm.osc2.pw", "pm.osc2.cutoff", "pm.env.pitch", "pm.env.pw",
+    "cutoff", "resonance", "drive", "keytrack", "envamount",
+    "fenv.attack", "fenv.decay", "fenv.sustain", "fenv.release", "aenv.attack", "aenv.decay", "aenv.sustain", "aenv.release",
+    "velocity", "drift", "retrigger", "spread", "level",
+    "body.drive", "body.direct", "body.strike",
+};
+
+juce::StringArray shapeNames()
+{
+    juce::StringArray s;
+    for (int i = 0; i < kNumShapes; ++i)
+        s.add (shapeName (static_cast<ShapeId> (i)));
+    return s;
+}
+} // namespace
+
+juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLayout()
+{
+    using namespace juce;
+    std::vector<std::unique_ptr<RangedAudioParameter>> p;
+
+    auto pct = [] (float v, int) { return String (juce::roundToInt (v * 100.0f)) + " %"; };
+
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::materialA, 1 }, "Material A", materialNames(), 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::materialB, 1 }, "Material B", materialNames(), 3));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::morph, 1 }, "Material Morph",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.0f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::shape, 1 }, "Shape", shapeNames(), 0));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::size, 1 }, "Size",
+                     NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f,
+                     AudioParameterFloatAttributes().withLabel ("st")));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::hardness, 1 }, "Hardness",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.6f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::position, 1 }, "Strike Position",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.3f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+
+    NormalisableRange<float> dampRange (0.25f, 4.0f);
+    dampRange.setSkewForCentre (1.0f);
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::damping, 1 }, "Damping", dampRange, 1.0f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 2) + " x"; })));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::release, 1 }, "Release Mute",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.3f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::width, 1 }, "Width",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.6f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::quality, 1 }, "Quality",
+                     StringArray { "Realtime (32 modes)", "High Quality (64 modes)", "Ultra (128 modes)" }, 1));
+    p.push_back (std::make_unique<AudioParameterFloat>  (ParameterID { IDs::gain, 1 }, "Master Volume",
+                     NormalisableRange<float> (-24.0f, 6.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
+
+    // Sound Event Generator
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::mode, 1 }, "Play Mode",
+                     StringArray { "Engine One", "Sound Events" }, 0));
+
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::mpe, 1 }, "MPE",
+                     StringArray { "MPE Off", CharPointer_UTF8 ("MPE \xc2\xb1" "24"), CharPointer_UTF8 ("MPE \xc2\xb1" "48"),
+                                   CharPointer_UTF8 ("MPE \xc2\xb1" "96") }, 0));
+
+    StringArray generators;
+    for (int i = 0; i < kNumGenerators; ++i)
+        generators.add (generatorName (static_cast<GeneratorId> (i)));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::evType, 1 }, "Event Generator", generators, 0));
+
+    NormalisableRange<float> lengthRange (0.3f, 12.0f, 0.01f);
+    lengthRange.setSkewForCentre (3.0f);
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::evLength, 1 }, "Event Length", lengthRange, 3.0f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 2) + " s"; })));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::evTune, 1 }, "Event Tune",
+                     NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f, AudioParameterFloatAttributes().withLabel ("st")));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::evIntensity, 1 }, "Event Intensity",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.7f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::evTone, 1 }, "Event Tone",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.5f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::evTail, 1 }, "Event Tail",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.5f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::evVariation, 1 }, "Event Variation",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.3f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::evMaterial, 1 }, "Impact Material", materialNames(), 1));
+
+    // Mixer: Engine One channel and the Sound Events channel
+    NormalisableRange<float> volumeRange (-60.0f, 6.0f, 0.1f);
+    volumeRange.setSkewForCentre (-12.0f);
+    p.push_back (std::make_unique<SwitchParameter>  (ParameterID { IDs::e1On, 1 }, "Engine One On", true));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::e1Volume, 1 }, "Engine One Volume", volumeRange, 0.0f,
+                     AudioParameterFloatAttributes().withLabel ("dB")));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::e1Pan, 1 }, "Engine One Pan",
+                     NormalisableRange<float> (-1.0f, 1.0f), 0.0f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                         { return std::abs (v) < 0.005f ? String ("C") : (v < 0 ? "L" : "R") + String (juce::roundToInt (std::abs (v) * 100.0f)); })));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::e1Width, 1 }, "Engine One Width",
+                     NormalisableRange<float> (0.0f, 2.0f), 1.0f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::e1Output, 1 }, "Engine One Output",
+                     StringArray { "Main", "Engine One Out" }, 0));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::evVolume, 1 }, "Sound Events Volume", volumeRange, 0.0f,
+                     AudioParameterFloatAttributes().withLabel ("dB")));
+
+    // Engine One filter (Off by default: an old project sounds exactly as before)
+    auto hz = [] (float v, int) { return v < 1000.0f ? String (juce::roundToInt (v)) + " Hz" : String (v / 1000.0f, 2) + " kHz"; };
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::e1FilterType, 1 }, "Filter Type",
+                     enumNames (monolith::FilterType::Count, monolith::filterTypeName), 0));
+    NormalisableRange<float> cutoffRange (20.0f, 20000.0f);
+    cutoffRange.setSkewForCentre (1000.0f);
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::e1Cutoff, 1 }, "Cutoff", cutoffRange, 5000.0f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction (hz)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::e1Resonance, 1 }, "Resonance",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.2f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::e1Drive, 1 }, "Drive",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.0f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::e1KeyTrack, 1 }, "Key Track",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.5f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+
+    // Engine One source: MATTER keeps every older project exactly as it was.
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::e1Source, 1 }, "Engine One Source",
+                     StringArray { "Matter", "Analog", "Analog > Body", "Layer" }, 0));
+
+    // Engine One analog section
+    {
+        auto an = [] (int f) { return ParameterID { MonolithProcessor::anId (kAnFields[f]), 1 }; };
+        auto cents = [] (float v, int) { return (v > 0.0f ? "+" : "") + String (juce::roundToInt (v)) + " ct"; };
+        auto semis = [] (float v, int) { return (v > 0.0f ? "+" : "") + String (juce::roundToInt (v)) + " st"; };
+        auto bip = [] (float v, int) { return (v > 0.0f ? "+" : "") + String (juce::roundToInt (v * 100.0f)) + " %"; };
+        auto secs = [] (float v, int) { return v < 1.0f ? String (juce::roundToInt (v * 1000.0f)) + " ms" : String (v, 2) + " s"; };
+        auto timeRange = [] (float maxS, float centre) { NormalisableRange<float> r (0.001f, maxS); r.setSkewForCentre (centre); return r; };
+        const StringArray octaves { "-2", "-1", "0", "+1", "+2" };
+        for (int o = 0; o < 2; ++o)
+        {
+            const String n = "Osc " + String (o + 1) + " ";
+            const int b = o == 0 ? O1Oct : O2Oct;
+            p.push_back (std::make_unique<AudioParameterChoice> (an (b + 0), n + "Octave", octaves, 2));
+            p.push_back (std::make_unique<AudioParameterFloat> (an (b + 1), n + "Semitone", NormalisableRange<float> (-12.0f, 12.0f, 1.0f), 0.0f,
+                             AudioParameterFloatAttributes().withStringFromValueFunction (semis)));
+            p.push_back (std::make_unique<AudioParameterFloat> (an (b + 2), n + "Fine", NormalisableRange<float> (-50.0f, 50.0f, 0.1f), o == 0 ? 0.0f : 7.0f,
+                             AudioParameterFloatAttributes().withStringFromValueFunction (cents)));
+            p.push_back (std::make_unique<AudioParameterFloat> (an (b + 3), n + "Level", NormalisableRange<float> (0.0f, 1.0f), o == 0 ? 1.0f : 0.7f,
+                             AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+            p.push_back (std::make_unique<SwitchParameter> (an (b + 4), n + "Saw", true));
+            p.push_back (std::make_unique<SwitchParameter> (an (b + 5), n + "Triangle", false));
+            p.push_back (std::make_unique<SwitchParameter> (an (b + 6), n + "Pulse", false));
+            p.push_back (std::make_unique<AudioParameterFloat> (an (b + 7), n + "Pulse Width", NormalisableRange<float> (0.05f, 0.95f), 0.5f,
+                             AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        }
+        p.push_back (std::make_unique<SwitchParameter> (an (Sync), "Sync", false));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Sub), "Sub Level", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (an (SubOct), "Sub Octave", StringArray { "-1 Oct", "-2 Oct" }, 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Noise), "Noise Level", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (an (NoiseColor), "Noise Colour", StringArray { "White", "Pink" }, 0));
+        const char* pmNames[] = { "Osc 2 > Pitch 1", "Osc 2 > PW 1", "Osc 2 > Cutoff", "Env > Pitch 1", "Env > PW 1" };
+        for (int i = 0; i < 5; ++i)
+            p.push_back (std::make_unique<AudioParameterFloat> (an (PmO2Pitch + i), String ("Poly-Mod ") + pmNames[i],
+                             NormalisableRange<float> (-1.0f, 1.0f), 0.0f, AudioParameterFloatAttributes().withStringFromValueFunction (bip)));
+        NormalisableRange<float> anCutoff (20.0f, 20000.0f);
+        anCutoff.setSkewForCentre (1000.0f);
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Cutoff), "Analog Cutoff", anCutoff, 3000.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (hz)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Reso), "Analog Resonance", NormalisableRange<float> (0.0f, 1.0f), 0.2f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Drive), "Analog Drive", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (KeyTrack), "Analog Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.5f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (EnvAmt), "Filter Env Amount", NormalisableRange<float> (-1.0f, 1.0f), 0.35f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (bip)));
+        const float envDefaults[8] = { 0.005f, 0.4f, 0.3f, 0.4f, 0.003f, 0.2f, 0.8f, 0.3f };
+        const char* envNames[8] = { "Filter Attack", "Filter Decay", "Filter Sustain", "Filter Release",
+                                    "Amp Attack", "Amp Decay", "Amp Sustain", "Amp Release" };
+        for (int i = 0; i < 8; ++i)
+        {
+            if (i % 4 == 2)
+                p.push_back (std::make_unique<AudioParameterFloat> (an (FA + i), envNames[i], NormalisableRange<float> (0.0f, 1.0f), envDefaults[i],
+                                 AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+            else
+                p.push_back (std::make_unique<AudioParameterFloat> (an (FA + i), envNames[i], timeRange (i % 4 == 3 ? 20.0f : 10.0f, 0.5f), envDefaults[i],
+                                 AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+        }
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Velocity), "Velocity", NormalisableRange<float> (0.0f, 1.0f), 0.6f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Drift), "Drift", NormalisableRange<float> (0.0f, 1.0f), 0.3f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<SwitchParameter> (an (Retrigger), "Phase Retrigger", false));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Spread), "Spread", NormalisableRange<float> (0.0f, 1.0f), 0.2f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Level), "Analog Level", NormalisableRange<float> (-24.0f, 6.0f, 0.1f), 0.0f,
+                         AudioParameterFloatAttributes().withLabel ("dB")));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (BodyDrive), "Body Drive", NormalisableRange<float> (0.0f, 1.0f), 0.2f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Direct), "Body Direct", NormalisableRange<float> (0.0f, 1.0f), 0.2f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (an (Strike), "Body Strike", NormalisableRange<float> (0.0f, 1.0f), 0.3f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    }
+
+    // Spectral module per engine (OFF by default)
+    for (const auto& [prefix, engineName] : { std::pair<const char*, const char*> { IDs::e1Spec, "Engine One" },
+                                              std::pair<const char*, const char*> { IDs::evSpec, "Events" } })
+    {
+        const String n = String (engineName) + " Spectral";
+        p.push_back (std::make_unique<SwitchParameter> (ParameterID { specId (prefix, "on"), 1 }, n + " On", false));
+        p.push_back (std::make_unique<SwitchParameter> (ParameterID { specId (prefix, "freeze"), 1 }, n + " Freeze", false));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { specId (prefix, "mix"), 1 }, n + " Mix",
+                         NormalisableRange<float> (0.0f, 1.0f), 1.0f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { specId (prefix, "blur"), 1 }, n + " Blur",
+                         NormalisableRange<float> (0.0f, 1.0f), 0.0f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { specId (prefix, "shift"), 1 }, n + " Shift",
+                         NormalisableRange<float> (-24.0f, 24.0f, 0.01f), 0.0f, AudioParameterFloatAttributes().withLabel ("st")));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { specId (prefix, "contrast"), 1 }, n + " Contrast",
+                         NormalisableRange<float> (0.0f, 1.0f), 0.0f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { specId (prefix, "tilt"), 1 }, n + " Tilt",
+                         NormalisableRange<float> (-1.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return (v > 0.0f ? "+" : "") + String (v * 6.0f, 1) + " dB/oct"; })));
+    }
+
+    // Modulation sources
+    StringArray syncNames;
+    for (const auto& d : kSyncDivisions) syncNames.add (d.name);
+    auto rateText = [] (float v, int) { return v < 1.0f ? String (v, 3) + " Hz" : String (v, 2) + " Hz"; };
+    const char* lfoIds[2][3] = { { IDs::lfo1Shape, IDs::lfo1Rate, IDs::lfo1Sync }, { IDs::lfo2Shape, IDs::lfo2Rate, IDs::lfo2Sync } };
+    for (int i = 0; i < 2; ++i)
+    {
+        const String n = "LFO " + String (i + 1);
+        NormalisableRange<float> rateRange (0.02f, 40.0f);
+        rateRange.setSkewForCentre (2.0f);
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { lfoIds[i][0], 1 }, n + " Shape",
+                         enumNames (monolith::LfoShape::Count, monolith::lfoShapeName), 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { lfoIds[i][1], 1 }, n + " Rate", rateRange, i == 0 ? 1.0f : 0.25f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (rateText)));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { lfoIds[i][2], 1 }, n + " Sync", syncNames, 0));
+    }
+
+    auto seconds = [] (float v, int) { return v < 1.0f ? String (juce::roundToInt (v * 1000.0f)) + " ms" : String (v, 2) + " s"; };
+    auto timeRange = [] (float maxS, float centre) { NormalisableRange<float> r (0.001f, maxS); r.setSkewForCentre (centre); return r; };
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::envAttack, 1 }, "Env Attack", timeRange (10.0f, 0.3f), 0.01f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction (seconds)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::envDecay, 1 }, "Env Decay", timeRange (10.0f, 0.5f), 0.5f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction (seconds)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::envSustain, 1 }, "Env Sustain",
+                     NormalisableRange<float> (0.0f, 1.0f), 0.6f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::envRelease, 1 }, "Env Release", timeRange (20.0f, 0.8f), 0.8f,
+                     AudioParameterFloatAttributes().withStringFromValueFunction (seconds)));
+
+    // Matrix: 8 slots, all empty by default
+    const auto sources = enumNames (monolith::ModSource::Count, monolith::modSourceName);
+    const auto dests   = enumNames (monolith::ModDest::Count, monolith::modDestName);
+    for (int i = 0; i < monolith::ModMatrix::kNumSlots; ++i)
+    {
+        const String n = "Mod " + String (i + 1);
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { slotId (i, "source"), 1 }, n + " Source", sources, 0));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { slotId (i, "dest"), 1 }, n + " Destination", dests, 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { slotId (i, "amount"), 1 }, n + " Amount",
+                         NormalisableRange<float> (-1.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return (v > 0.0f ? "+" : "") + String (juce::roundToInt (v * 100.0f)) + " %"; })));
+    }
+
+    return { p.begin(), p.end() };
+}
+
+MonolithProcessor::MonolithProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withOutput ("Main",         juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Engine One",   juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("SuperSaw",     juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Sample Synth", juce::AudioChannelSet::stereo(), false)),
+      apvts (*this, nullptr, "MONOLITH", createLayout())
+{
+    pMaterialA = apvts.getRawParameterValue (IDs::materialA);
+    pMaterialB = apvts.getRawParameterValue (IDs::materialB);
+    pMorph     = apvts.getRawParameterValue (IDs::morph);
+    pShape     = apvts.getRawParameterValue (IDs::shape);
+    pSize      = apvts.getRawParameterValue (IDs::size);
+    pHardness  = apvts.getRawParameterValue (IDs::hardness);
+    pPosition  = apvts.getRawParameterValue (IDs::position);
+    pDamping   = apvts.getRawParameterValue (IDs::damping);
+    pRelease   = apvts.getRawParameterValue (IDs::release);
+    pWidth     = apvts.getRawParameterValue (IDs::width);
+    pQuality   = apvts.getRawParameterValue (IDs::quality);
+    pGain      = apvts.getRawParameterValue (IDs::gain);
+    pMode      = apvts.getRawParameterValue (IDs::mode);
+    pMpe       = apvts.getRawParameterValue (IDs::mpe);
+    pEvType    = apvts.getRawParameterValue (IDs::evType);
+    pEvLength  = apvts.getRawParameterValue (IDs::evLength);
+    pEvTune    = apvts.getRawParameterValue (IDs::evTune);
+    pEvIntensity = apvts.getRawParameterValue (IDs::evIntensity);
+    pEvTone    = apvts.getRawParameterValue (IDs::evTone);
+    pEvTail    = apvts.getRawParameterValue (IDs::evTail);
+    pEvVariation = apvts.getRawParameterValue (IDs::evVariation);
+    pEvMaterial = apvts.getRawParameterValue (IDs::evMaterial);
+    pE1On      = apvts.getRawParameterValue (IDs::e1On);
+    pE1Volume  = apvts.getRawParameterValue (IDs::e1Volume);
+    pE1Pan     = apvts.getRawParameterValue (IDs::e1Pan);
+    pE1Width   = apvts.getRawParameterValue (IDs::e1Width);
+    pE1Output  = apvts.getRawParameterValue (IDs::e1Output);
+    pEvVolume  = apvts.getRawParameterValue (IDs::evVolume);
+    pE1FilterType = apvts.getRawParameterValue (IDs::e1FilterType);
+    pE1Cutoff  = apvts.getRawParameterValue (IDs::e1Cutoff);
+    pE1Resonance = apvts.getRawParameterValue (IDs::e1Resonance);
+    pE1Drive   = apvts.getRawParameterValue (IDs::e1Drive);
+    pE1KeyTrack = apvts.getRawParameterValue (IDs::e1KeyTrack);
+    pLfoShape[0] = apvts.getRawParameterValue (IDs::lfo1Shape);
+    pLfoRate[0]  = apvts.getRawParameterValue (IDs::lfo1Rate);
+    pLfoSync[0]  = apvts.getRawParameterValue (IDs::lfo1Sync);
+    pLfoShape[1] = apvts.getRawParameterValue (IDs::lfo2Shape);
+    pLfoRate[1]  = apvts.getRawParameterValue (IDs::lfo2Rate);
+    pLfoSync[1]  = apvts.getRawParameterValue (IDs::lfo2Sync);
+    for (auto [sp, prefix] : { std::pair<SpecParams*, const char*> { &e1SpecP, IDs::e1Spec }, { &evSpecP, IDs::evSpec } })
+    {
+        sp->on       = apvts.getRawParameterValue (specId (prefix, "on"));
+        sp->freeze   = apvts.getRawParameterValue (specId (prefix, "freeze"));
+        sp->mix      = apvts.getRawParameterValue (specId (prefix, "mix"));
+        sp->blur     = apvts.getRawParameterValue (specId (prefix, "blur"));
+        sp->shift    = apvts.getRawParameterValue (specId (prefix, "shift"));
+        sp->contrast = apvts.getRawParameterValue (specId (prefix, "contrast"));
+        sp->tilt     = apvts.getRawParameterValue (specId (prefix, "tilt"));
+    }
+    presets.refresh();
+    pSource = apvts.getRawParameterValue (IDs::e1Source);
+    pAn.resize (AnFieldCount);
+    for (int f = 0; f < AnFieldCount; ++f)
+        pAn[(size_t) f] = apvts.getRawParameterValue (anId (kAnFields[f]));
+    pEnvA = apvts.getRawParameterValue (IDs::envAttack);
+    pEnvD = apvts.getRawParameterValue (IDs::envDecay);
+    pEnvS = apvts.getRawParameterValue (IDs::envSustain);
+    pEnvR = apvts.getRawParameterValue (IDs::envRelease);
+    for (int i = 0; i < monolith::ModMatrix::kNumSlots; ++i)
+    {
+        pSlotSrc[i] = apvts.getRawParameterValue (slotId (i, "source"));
+        pSlotDst[i] = apvts.getRawParameterValue (slotId (i, "dest"));
+        pSlotAmt[i] = apvts.getRawParameterValue (slotId (i, "amount"));
+    }
+}
+
+const juce::StringArray& MonolithProcessor::specFields()
+{
+    static const juce::StringArray f { "on", "freeze", "mix", "blur", "shift", "contrast", "tilt" };
+    return f;
+}
+
+monolith::SpectralParams MonolithProcessor::readSpectral (const SpecParams& sp, float shiftMod, float blurMod) const noexcept
+{
+    monolith::SpectralParams r;
+    r.on         = sp.on->load() >= 0.5f;
+    r.freeze     = sp.freeze->load() >= 0.5f;
+    r.mix        = sp.mix->load();
+    r.blur       = sp.blur->load() + blurMod;
+    r.shiftSemis = sp.shift->load() + shiftMod;
+    r.contrast   = sp.contrast->load();
+    r.tilt       = sp.tilt->load();
+    return r;
+}
+
+bool MonolithProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    // Main output must be stereo; each engine output is stereo or disabled. No audio inputs.
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo() || ! layouts.getMainInputChannelSet().isDisabled())
+        return false;
+    for (int bus = 1; bus < layouts.outputBuses.size(); ++bus)
+    {
+        const auto set = layouts.getChannelSet (false, bus);
+        if (! set.isDisabled() && set != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return true;
+}
+
+void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    engine.prepare ({ sampleRate, samplesPerBlock });
+    engine.setParams (readParams());
+    engine.reset();
+    analog.prepare (static_cast<float> (sampleRate));
+    analog.setParams (readAnalog());
+    lastSource = (int) getSource();
+
+    events.prepare ({ sampleRate, samplesPerBlock });
+    events.setMacros (readMacros());
+    events.setGainDb (-3.0f);   // internal headroom; level is set by the mixer channel
+    events.reset();
+
+    scratchCapacity = juce::jmax (32, samplesPerBlock);
+    engineOneScratch.setSize (2, scratchCapacity, false, true, false);
+    eventsScratch.setSize (2, scratchCapacity, false, true, false);
+
+    const auto sr = static_cast<float> (sampleRate);
+    engineOneStrip.prepare (sr);
+    eventsStrip.prepare (sr);
+    masterStrip.prepare (sr);
+    masterLimiter.prepare (sr);
+    engineOneLimiter.prepare (sr);
+    // Start from the saved mixer settings, not from a ramp out of the defaults.
+    engineOneStrip.setParameters (pE1On->load() >= 0.5f, pE1Volume->load(), pE1Pan->load(), pE1Width->load(), true);
+    eventsStrip.setParameters (true, pEvVolume->load(), 0.0f, 1.0f, true);
+    masterStrip.setParameters (true, pGain->load(), 0.0f, 1.0f, true);
+
+    // Modulation and filter start from the saved settings as well.
+    sampleRateF = sr;
+    e1Filter.prepare (sr);
+    e1Spectral.prepare (sr);
+    evSpectral.prepare (sr);
+    lfo1.reset();
+    lfo2.reset();
+    modEnv.reset();
+    heldNotes = 0;
+    controlIndex = 0;
+    controlTick();
+    controlCountdown = kControlBlock;
+    e1Filter.snap();
+    e1Spectral.snap();
+    evSpectral.snap();
+    e1ModGainPrev = e1ModGain;
+    e1ModPanPrev = e1ModPan;
+    evModGainPrev = evModGain;
+    setLatencySamples (masterLimiter.latencySamples());
+}
+
+monolith::analog::AnalogParams MonolithProcessor::readAnalog() const noexcept
+{
+    auto v = [this] (int f) { return pAn[(size_t) f]->load(); };
+    auto on = [&] (int f) { return v (f) >= 0.5f; };
+    monolith::analog::AnalogParams a;
+    for (int o = 0; o < 2; ++o)
+    {
+        const int b = o == 0 ? O1Oct : O2Oct;
+        auto& osc = o == 0 ? a.osc1 : a.osc2;
+        osc.octave = juce::jlimit (0, 4, (int) v (b)) - 2;
+        osc.semitone = v (b + 1);
+        osc.fine = v (b + 2);
+        osc.level = v (b + 3);
+        osc.waves = { on (b + 4), on (b + 5), on (b + 6) };
+        osc.pulseWidth = v (b + 7);
+    }
+    a.sync = on (Sync);
+    a.subLevel = v (Sub);
+    a.subOctaves = v (SubOct) >= 0.5f ? 2 : 1;
+    a.noiseLevel = v (Noise);
+    a.pinkNoise = v (NoiseColor) >= 0.5f;
+    a.pmOsc2ToPitch = v (PmO2Pitch);
+    a.pmOsc2ToPw = v (PmO2Pw);
+    a.pmOsc2ToCutoff = v (PmO2Cutoff);
+    a.pmEnvToPitch = v (PmEnvPitch);
+    a.pmEnvToPw = v (PmEnvPw);
+    a.cutoffHz = v (Cutoff);
+    a.resonance = v (Reso);
+    a.drive = v (Drive);
+    a.keyTrack = v (KeyTrack);
+    a.envAmount = v (EnvAmt);
+    a.filterEnv = { v (FA), v (FD), v (FS), v (FR) };
+    a.ampEnv = { v (AA), v (AD), v (AS), v (AR) };
+    a.velocity = v (Velocity);
+    a.drift = v (Drift);
+    a.retrigger = on (Retrigger);
+    a.spread = v (Spread);
+    a.gainDb = -10.0f + v (Level);   // internal headroom: chords of two saws per voice stay off the limiter
+    return a;
+}
+
+GeneratorMacros MonolithProcessor::readMacros() const noexcept
+{
+    GeneratorMacros m;
+    m.lengthSeconds = pEvLength->load();
+    m.tuneSemis     = pEvTune->load();
+    m.intensity     = pEvIntensity->load();
+    m.tone          = pEvTone->load();
+    m.tail          = pEvTail->load();
+    m.variation     = pEvVariation->load();
+    m.material      = static_cast<int> (pEvMaterial->load());
+    return m;
+}
+
+MatterParams MonolithProcessor::readParams() const noexcept
+{
+    static constexpr int modesForQuality[] = { 32, 64, 128 };
+
+    MatterParams p;
+    p.materialA   = static_cast<int> (pMaterialA->load());
+    p.materialB   = static_cast<int> (pMaterialB->load());
+    p.morph       = pMorph->load();
+    p.shape       = static_cast<int> (pShape->load());
+    p.sizeSemis   = pSize->load();
+    p.hardness    = pHardness->load();
+    p.position    = pPosition->load();
+    p.damping     = pDamping->load();
+    p.releaseMute = pRelease->load();
+    p.width       = pWidth->load();
+    p.gainDb      = -6.0f;   // internal headroom; level is set by the mixer channel
+    p.numModes    = modesForQuality[juce::jlimit (0, 2, static_cast<int> (pQuality->load()))];
+    return p;
+}
+
+int MonolithProcessor::mpeBendRange() const noexcept
+{
+    static constexpr int ranges[] = { 0, 24, 48, 96 };
+    return ranges[juce::jlimit (0, 3, (int) pMpe->load())];
+}
+
+// MPE (lower zone): channel 1 is the master channel (global bend, pedals, wheel),
+// channels 2-16 carry one note each with its own bend, pressure and timbre.
+// Engine One keeps those notes apart by "group" = member channel.
+void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
+{
+    const bool eventMode = getPlayMode() == PlayMode::SoundEvents;
+    const int mpeRange = mpeBendRange();
+    const int channel = m.getChannel();
+    const bool member = mpeRange > 0 && channel >= 2;
+    const int group = member ? channel : 0;
+
+    if (m.isNoteOn())
+    {
+        lastNote = m.getNoteNumber();
+        lastVelocity = m.getFloatVelocity();
+        noteRandom = noteRng.nextBipolar();
+        ++heldNotes;
+        modEnv.gate (true);
+
+        // Sound Events: every note starts a new variation; C3 (60) = original pitch.
+        if (eventMode)
+            events.trigger (static_cast<float> (m.getNoteNumber() - 60), m.getFloatVelocity());
+        else
+            switch (getSource())
+            {
+                case Source::Matter:     engine.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group); break;
+                case Source::Analog:     analog.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group); break;
+                case Source::AnalogBody: bodyLink.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group); break;
+                case Source::Layer:
+                    engine.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
+                    analog.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
+                    break;
+            }
+    }
+    else if (m.isNoteOff())
+    {
+        engine.noteOff (m.getNoteNumber(), group);   // events are one-shots: note-off is ignored
+        analog.noteOff (m.getNoteNumber(), group);
+        heldNotes = juce::jmax (0, heldNotes - 1);
+        if (heldNotes == 0)
+            modEnv.gate (false);
+    }
+    else if (m.isPitchWheel())
+    {
+        const float v = static_cast<float> (m.getPitchWheelValue() - 8192) / 8192.0f;
+        if (member)
+        {
+            engine.setGroupBend (channel, v * (float) mpeRange);
+            analog.setGroupBend (channel, v * (float) mpeRange);
+        }
+        else
+        {
+            engine.setPitchBend (v * kPitchBendRange);
+            analog.setPitchBend (v * kPitchBendRange);
+        }
+    }
+    else if (m.isChannelPressure())
+    {
+        aftertouch = (float) m.getChannelPressureValue() / 127.0f;
+        if (member)
+        {
+            engine.setPressure (channel, -1, aftertouch);
+            analog.setPressure (channel, -1, aftertouch);
+        }
+    }
+    else if (m.isAftertouch())
+    {
+        // Polyphonic aftertouch: the pressed note rings longer, in any mode.
+        aftertouch = (float) m.getAfterTouchValue() / 127.0f;
+        engine.setPressure (group, m.getNoteNumber(), aftertouch);
+        analog.setPressure (group, m.getNoteNumber(), aftertouch);
+    }
+    else if (m.isSustainPedalOn())
+    {
+        engine.setSustain (true);
+        analog.setSustain (true);
+    }
+    else if (m.isSustainPedalOff())
+    {
+        engine.setSustain (false);
+        analog.setSustain (false);
+    }
+    else if (m.isController() && m.getControllerNumber() == 1)
+        modWheel = (float) m.getControllerValue() / 127.0f;
+    else if (m.isController() && m.getControllerNumber() == 11)
+        expression = (float) m.getControllerValue() / 127.0f;
+    else if (m.isController() && m.getControllerNumber() == 74)
+        timbre = (float) m.getControllerValue() / 127.0f;
+    else if (m.isAllNotesOff() || m.isAllSoundOff())
+    {
+        engine.allNotesOff();
+        analog.allNotesOff();
+        events.stopAll();
+        heldNotes = 0;
+        modEnv.gate (false);
+    }
+}
+
+float MonolithProcessor::lfoRateHz (int index, float rateModOctaves) const noexcept
+{
+    const int sync = juce::jlimit (0, kNumSyncDivisions - 1, (int) pLfoSync[index]->load());
+    const double base = sync == 0 ? (double) pLfoRate[index]->load()
+                                  : hostBpm / 60.0 / kSyncDivisions[sync].beats;
+    return (float) base * std::exp2 (rateModOctaves);
+}
+
+// Once per control block (16 samples): advance the modulation sources, run the
+// matrix and push the modulated values into Engine One, its filter and the mixer.
+void MonolithProcessor::controlTick() noexcept
+{
+    using namespace monolith;
+    const float dt = (float) kControlBlock / sampleRateF;
+
+    for (int i = 0; i < ModMatrix::kNumSlots; ++i)
+    {
+        matrix.slots[(size_t) i].source = static_cast<ModSource> (juce::jlimit (0, ModMatrix::kNumSources - 1, (int) pSlotSrc[i]->load()));
+        matrix.slots[(size_t) i].dest   = static_cast<ModDest>   (juce::jlimit (0, ModMatrix::kNumDests - 1,   (int) pSlotDst[i]->load()));
+        matrix.slots[(size_t) i].amount = pSlotAmt[i]->load();
+    }
+
+    // LFO rates use the previous tick's rate modulation (an LFO can modulate the other one).
+    auto shapeOf = [this] (int i) { return static_cast<LfoShape> (juce::jlimit (0, (int) LfoShape::Count - 1, (int) pLfoShape[i]->load())); };
+    auto& src = matrix.sources;
+    src[(size_t) ModSource::Lfo1] = lfo1.tick (shapeOf (0), lfoRateHz (0, matrix.offset (ModDest::Lfo1Rate)), dt);
+    src[(size_t) ModSource::Lfo2] = lfo2.tick (shapeOf (1), lfoRateHz (1, matrix.offset (ModDest::Lfo2Rate)), dt);
+    src[(size_t) ModSource::ModEnv] = modEnv.tick (pEnvA->load(), pEnvD->load(), pEnvS->load(), pEnvR->load(), dt);
+    src[(size_t) ModSource::Velocity] = lastVelocity;
+    src[(size_t) ModSource::Note] = (float) (lastNote - 60) / 60.0f;
+    src[(size_t) ModSource::ModWheel] = modWheel;
+    src[(size_t) ModSource::Aftertouch] = aftertouch;
+    src[(size_t) ModSource::Expression] = expression;
+    src[(size_t) ModSource::RandomPerNote] = noteRandom;
+    src[(size_t) ModSource::Timbre] = timbre;
+    matrix.compute();
+
+    // Engine One body
+    auto p = readParams();
+    p.morph     = clampf (p.morph + matrix.offset (ModDest::E1Morph), 0.0f, 1.0f);
+    p.damping   = p.damping * std::exp2 (matrix.offset (ModDest::E1Damping));
+    p.sizeSemis = p.sizeSemis + matrix.offset (ModDest::E1Size);
+    p.position  = clampf (p.position + matrix.offset (ModDest::E1Position), 0.0f, 1.0f);
+    engine.setParams (p);
+
+    // Engine One analog section (+ matrix) and the body link
+    auto a = readAnalog();
+    a.modCutoffSemis = matrix.offset (ModDest::E1AnCutoff);
+    a.modPw = matrix.offset (ModDest::E1AnPw);
+    a.modOsc2Semis = matrix.offset (ModDest::E1AnOsc2Pitch);
+    analog.setParams (a);
+    bodyLink.drive  = pAn[(size_t) BodyDrive]->load();
+    bodyLink.direct = pAn[(size_t) Direct]->load();
+    bodyLink.strike = pAn[(size_t) Strike]->load();
+    const int source = (int) getSource();
+    if (source != lastSource)
+    {
+        // Leaving ANALOG > BODY: the analog notes still sounding continue as plain analog voices.
+        if (lastSource == (int) Source::AnalogBody)
+            analog.unpairAll();
+        lastSource = source;
+    }
+
+    // Engine One filter: cutoff follows the last played note (C3 = no change), then modulation.
+    const float keySemis = pE1KeyTrack->load() * (float) (lastNote - 60);
+    const float cutoff = pE1Cutoff->load() * std::exp2 ((keySemis + matrix.offset (ModDest::E1Cutoff)) / 12.0f);
+    e1Filter.setParameters (static_cast<FilterType> (juce::jlimit (0, (int) FilterType::Count - 1, (int) pE1FilterType->load())),
+                            cutoff,
+                            pE1Resonance->load() + matrix.offset (ModDest::E1Resonance),
+                            pE1Drive->load() + matrix.offset (ModDest::E1Drive));
+
+    // Spectral modules
+    e1Spectral.setParameters (readSpectral (e1SpecP, matrix.offset (ModDest::E1SpecShift), matrix.offset (ModDest::E1SpecBlur)));
+    evSpectral.setParameters (readSpectral (evSpecP, matrix.offset (ModDest::EventsSpecShift), matrix.offset (ModDest::EventsSpecBlur)));
+
+    // Channel modulation (on top of the mixer settings)
+    e1ModGainPrev = e1ModGain;
+    e1ModPanPrev  = e1ModPan;
+    evModGainPrev = evModGain;
+    e1ModGain = dbToGain (juce::jlimit (-80.0f, 12.0f, matrix.offset (ModDest::E1Volume)));
+    e1ModPan  = juce::jlimit (-1.0f, 1.0f, matrix.offset (ModDest::E1Pan));
+    evModGain = dbToGain (juce::jlimit (-80.0f, 12.0f, matrix.offset (ModDest::EventsVolume)));
+}
+
+void MonolithProcessor::renderRange (int start, int end) noexcept
+{
+    // Rendered in pieces that never cross a control-block boundary, so modulation
+    // is updated every 16 samples whatever the host block size or MIDI timing.
+    for (int pos = start; pos < end;)
+    {
+        if (controlCountdown <= 0)
+        {
+            controlTick();
+            controlCountdown = kControlBlock;
+            controlIndex = 0;
+        }
+
+        const int n = juce::jmin (controlCountdown, end - pos, scratchCapacity);
+        engineOneScratch.clear (0, n);
+        eventsScratch.clear (0, n);
+
+        float* e1L = engineOneScratch.getWritePointer (0);
+        float* e1R = engineOneScratch.getWritePointer (1);
+        float* evL = eventsScratch.getWritePointer (0);
+        float* evR = eventsScratch.getWritePointer (1);
+
+        // Engines always run, so tails continue when a channel is switched off or the play mode changes.
+        // Engine One: MATTER (bodies driven by their analog voices in ANALOG > BODY) + analog voices.
+        if (lastSource == (int) Source::AnalogBody)
+            bodyLink.process ({ e1L, e1R, n });
+        else
+            engine.process ({ e1L, e1R, n });
+        analog.process ({ e1L, e1R, n });
+        bodyLink.dropOrphans();
+        events.process ({ evL, evR, n });
+
+        e1Filter.process (e1L, e1R, n);
+        e1Spectral.process (e1L, e1R, n);
+        evSpectral.process (evL, evR, n);
+        engineOneStrip.process (e1L, e1R, n);
+        eventsStrip.process (evL, evR, n);
+
+        // Modulated volume / pan, interpolated linearly across the control block.
+        for (int i = 0; i < n; ++i)
+        {
+            const float t = (float) (controlIndex + i + 1) / (float) kControlBlock;
+            const float g  = e1ModGainPrev + (e1ModGain - e1ModGainPrev) * t;
+            const float pn = e1ModPanPrev + (e1ModPan - e1ModPanPrev) * t;
+            e1L[i] *= g * (pn > 0.0f ? 1.0f - pn : 1.0f);
+            e1R[i] *= g * (pn < 0.0f ? 1.0f + pn : 1.0f);
+            const float ge = evModGainPrev + (evModGain - evModGainPrev) * t;
+            evL[i] *= ge;
+            evR[i] *= ge;
+        }
+
+        for (int i = 0; i < n; ++i)
+        {
+            e1SumSq += 0.5 * ((double) e1L[i] * e1L[i] + (double) e1R[i] * e1R[i]);
+            evSumSq += 0.5 * ((double) evL[i] * evL[i] + (double) evR[i] * evR[i]);
+        }
+
+        for (int i = 0; i < n; ++i)
+        {
+            mainL[pos + i] += evL[i];
+            mainR[pos + i] += evR[i];
+        }
+
+        float* e1DestL = engineOneSeparate ? e1OutL : mainL;
+        float* e1DestR = engineOneSeparate ? e1OutR : mainR;
+        for (int i = 0; i < n; ++i)
+        {
+            e1DestL[pos + i] += e1L[i];
+            e1DestR[pos + i] += e1R[i];
+        }
+
+        pos += n;
+        controlCountdown -= n;
+        controlIndex += n;
+    }
+}
+
+void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    buffer.clear();
+
+    auto mainBus = getBusBuffer (buffer, false, MainBus);
+    if (mainBus.getNumChannels() < 2)
+        return;
+    const int numSamples = buffer.getNumSamples();
+
+    mainL = mainBus.getWritePointer (0);
+    mainR = mainBus.getWritePointer (1);
+
+    // Engine One goes to its own output only when that output is enabled in the host.
+    const bool e1BusActive = getBusCount (false) > EngineOneBus
+                          && getBus (false, EngineOneBus)->isEnabled()
+                          && getBusBuffer (buffer, false, EngineOneBus).getNumChannels() >= 2;
+    engineOneSeparate = e1BusActive && pE1Output->load() >= 0.5f;
+    if (engineOneSeparate)
+    {
+        auto e1Bus = getBusBuffer (buffer, false, EngineOneBus);
+        e1OutL = e1Bus.getWritePointer (0);
+        e1OutR = e1Bus.getWritePointer (1);
+    }
+
+    if (auto* head = getPlayHead())
+        if (auto position = head->getPosition())
+            if (auto bpm = position->getBpm())
+                hostBpm = juce::jlimit (20.0, 999.0, *bpm);
+
+    events.setGenerator (static_cast<GeneratorId> (juce::jlimit (0, kNumGenerators - 1, static_cast<int> (pEvType->load()))));
+    events.setMacros (readMacros());
+    engineOneStrip.setParameters (pE1On->load() >= 0.5f, pE1Volume->load(), pE1Pan->load(), pE1Width->load());
+    eventsStrip.setParameters (true, pEvVolume->load(), 0.0f, 1.0f);
+    masterStrip.setParameters (true, pGain->load(), 0.0f, 1.0f);
+
+    e1SumSq = evSumSq = 0.0;
+
+    // Sample-accurate MIDI: render up to each event, then apply it.
+    int pos = 0;
+    for (const auto metadata : midi)
+    {
+        const int eventPos = juce::jlimit (0, numSamples, metadata.samplePosition);
+        renderRange (pos, eventPos);
+        handleMidi (metadata.getMessage());
+        pos = eventPos;
+    }
+    renderRange (pos, numSamples);
+
+    // Master: volume, look-ahead limiter (-1 dBFS), then the safety clip as a last resort (never reached).
+    masterStrip.process (mainL, mainR, numSamples);
+    masterLimiter.process (mainL, mainR, numSamples);
+    monolith::safetyClip (mainL, numSamples);
+    monolith::safetyClip (mainR, numSamples);
+
+    if (engineOneSeparate)
+    {
+        // Same look-ahead as the main bus keeps the outputs time-aligned.
+        engineOneLimiter.process (e1OutL, e1OutR, numSamples);
+        monolith::safetyClip (e1OutL, numSamples);
+        monolith::safetyClip (e1OutR, numSamples);
+    }
+
+    const float rmsL = mainBus.getRMSLevel (0, 0, numSamples);
+    const float rmsR = mainBus.getRMSLevel (1, 0, numSamples);
+    outputRms.store (std::sqrt (0.5f * (rmsL * rmsL + rmsR * rmsR)));
+    activeVoices.store (engine.activeVoiceCount() + analog.activeVoiceCount() + events.activeEventCount());
+    if (numSamples > 0)
+    {
+        engineOneRms.store ((float) std::sqrt (e1SumSq / numSamples));
+        eventsRms.store ((float) std::sqrt (evSumSq / numSamples));
+    }
+    lfo1Out.store (lfo1.value());
+    lfo2Out.store (lfo2.value());
+    envOut.store (modEnv.value());
+}
+
+void MonolithProcessor::setCurrentProgram (int index)
+{
+    if (! juce::isPositiveAndBelow (index, getNumPrograms()) || index == currentProgram.load())
+        return;
+    currentProgram.store (index);
+    presets.loadFactory (PresetManager::factoryIndexOfProgram (index));
+}
+
+const juce::String MonolithProcessor::getProgramName (int index)
+{
+    return PresetManager::factoryInfo (PresetManager::factoryIndexOfProgram (index)).name;
+}
+
+juce::AudioProcessorEditor* MonolithProcessor::createEditor()
+{
+    return new MonolithEditor (*this);
+}
+
+void MonolithProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    auto state = apvts.copyState();
+    state.setProperty ("schemaVersion", 4, nullptr);   // 2: mixer, multi-out; 3: E1 filter, modulation; 4: spectral modules
+    state.setProperty ("program", currentProgram.load(), nullptr);
+    if (auto xml = state.createXml())
+        copyXmlToBinary (*xml, destData);
+}
+
+void MonolithProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+        {
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            currentProgram.store (juce::jlimit (0, getNumPrograms() - 1, (int) apvts.state.getProperty ("program", 0)));
+        }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new MonolithProcessor();
+}

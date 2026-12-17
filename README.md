@@ -1,0 +1,242 @@
+# MONOLITH
+
+Hibridna radna stanica za filmski sound design, za ličnu upotrebu.
+Verzija 0.9: **Engine One** (MATTER, fizička simulacija materijala), **Sound Events** (IMPACT, BOOM / SUB DROP, RISER),
+mikser sa volumenom po engine-u, posebni izlazi po engine-u (multi-out), master limiter i novi okvir GUI-ja:
+kartice za sve engine-e, stranica MIXER i EDIT prozor za detaljno podešavanje. Novo u 0.5: **filter za Engine One**
+(Low/High Pass 12 i 24 dB, Band Pass, Notch, Ladder 24 sa samooscilacijom, Drive, Key Track) i stranica **MOD**:
+dva LFO-a (7 oblika, slobodni ili vezani za tempo), modulacioni envelope (ADSR) i matrica sa 8 slotova.
+Novo u 0.6: **spektralni modul u svakom engine-u** (Engine One i Sound Events posebno, prekidač SPECTRAL na stranici
+engine-a, sve kontrole u EDIT → SPECTRAL) i EDIT prozor podijeljen u sekcije.
+Novo u 0.7: **preseti** (traka PRESET na dnu panela). Novo u 0.8: **MPE** (izbornik pored lampice ACTIVE). Novo u 0.9: **analogna sekcija Engine One** (Faza 3).
+Kartice SAMPLE SYNTH i SUPERSAW su zatamnjene dok se ti engine-i ne izgrade (faze su upisane na kartici).
+
+Jedan kod za sve platforme:
+
+| Platforma | Formati |
+| --- | --- |
+| macOS (Apple Silicon + Intel, jedan Universal fajl) | AU, VST3, Standalone |
+| Windows x64 | VST3, Standalone |
+| Linux x64 | VST3, Standalone |
+
+## Struktura
+
+```
+MONOLITH/
+├─ Core/              DSP jezgro: čisti C++20, bez JUCE-a i bez OS koda (header-only)
+├─ Engines/Matter/    MATTER engine: materijali, oblici, modalna sinteza, glasovi
+├─ Plugin/            JUCE sloj: AU/VST3/Standalone, parametri, GUI, logo
+├─ Tests/             testovi DSP-a (bez dodatnih biblioteka)
+├─ Tools/render_cli/  renderuje MATTER demo u WAV, bez JUCE-a i bez DAW-a
+└─ Tools/gui_snapshot/ renderuje GUI u PNG (opciono)
+```
+
+Jezgro i engine ne znaju za operativni sistem ni za JUCE; samo `Plugin/` zna. Zato se isti DSP kod
+kompajlira i testira identično na sve tri platforme.
+
+## Šta treba instalirati
+
+- **CMake 3.22+** i **git** (JUCE se automatski preuzima pri prvom buildu, verzija 9.0.5)
+- **macOS:** Xcode (ili samo Command Line Tools)
+- **Windows:** Visual Studio 2022 sa "Desktop development with C++"
+- **Linux (Ubuntu/Debian):**
+  ```
+  sudo apt install build-essential cmake git libasound2-dev libjack-jackd2-dev \
+      libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
+      libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev
+  ```
+
+## Build
+
+Isti postupak na sve tri platforme, iz foldera `MONOLITH`:
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+
+Prvi build traje duže jer preuzima i kompajlira JUCE.
+
+Gotovi fajlovi su u `build/Plugin/MONOLITH_artefacts/Release/`:
+
+- `VST3/MONOLITH.vst3`
+- `AU/MONOLITH.component` (samo macOS)
+- `Standalone/MONOLITH` (`MONOLITH.app` na macOS-u, `MONOLITH.exe` na Windowsu)
+
+### Instalacija (kopiraj plugin)
+
+| Sistem | VST3 | AU |
+| --- | --- | --- |
+| macOS | `~/Library/Audio/Plug-Ins/VST3/` | `~/Library/Audio/Plug-Ins/Components/` |
+| Windows | `C:\Program Files\Common Files\VST3\` | — |
+| Linux | `~/.vst3/` | — |
+
+Na macOS-u, poslije kopiranja AU-a, Logic ponekad treba restart da ga vidi.
+Plugin gradiš na svom računaru, pa ne treba ni potpisivanje ni notarizacija.
+
+## Testovi i demo
+
+```
+cmake --build build --target monolith_tests render_cli
+./build/Tests/monolith_tests
+./build/Tools/render_cli/render_cli matter_demo.wav
+```
+
+(Na Windowsu su programi u `build\Tests\Release\` i `build\Tools\render_cli\Release\`.)
+
+Testovi mjere stvarno ponašanje: frekvencije modova (na 44.1/48/96/192 kHz), raspad po materijalu,
+da tijelo nikad ne dobija energiju, 300 nasumičnih kombinacija parametara, morph bez klikova,
+determinizam, **nijednu alokaciju memorije u audio niti**, ograničenje polifonije i soft-clip zaštitu.
+
+### Testovi plugin sloja
+
+```
+cmake --build build --target plugin_tests
+./build/Plugin/plugin_tests_artefacts/Release/plugin_tests
+```
+
+Provjeravaju sam plugin bez DAW-a: MIDI note (i u pravom uzorku unutar bloka), MIDI TO, uključivanje i volumen
+engine-a, posebne izlaze i povratak na Main kad je izlaz isključen u DAW-u, da master nikad ne pređe −1 dBFS,
+čuvanje i vraćanje projekta (i starog v0.2 projekta), sample rate 44.1–192 kHz sa blokovima 1–4096,
+te otvaranje/zatvaranje GUI-ja, sve stranice i EDIT prozor.
+
+### pluginval (nezavisna provjera)
+
+[pluginval](https://github.com/Tracktion/pluginval) je besplatan alat koji plugin testira kao DAW. Ne ugrađuje se u
+plugin, samo se pokrene:
+
+```
+pluginval --strictness-level 10 --sample-rates 44100,48000,96000,192000 \
+          --block-sizes 32,64,128,256,512,1024,2048 <putanja>/MONOLITH.vst3
+```
+
+Na Macu provjeri i AU: `pluginval --strictness-level 10 ~/Library/Audio/Plug-Ins/Components/MONOLITH.component`
+(ovo uključuje i Appleov `auval`).
+
+## MATTER — kontrole
+
+| Kontrola | Šta radi (fizički) |
+| --- | --- |
+| Material A / B | 9 materijala: brzina talasa, zakon prigušenja, tvrdoća kontakta, hrapavost |
+| Material Morph | prelaz A → B kroz fizičke parametre (ne filterom) |
+| Shape | Bar, Plate, Membrane, Shell, Block — različiti setovi modova |
+| Hardness | trajanje kontakta udarača: mekani malj ↔ tvrdi metal |
+| Position | mjesto udarca: mijenja koje modove pogađaš |
+| Size | veličina tijela (+12 = oktavu niže) |
+| Damping | brže/sporije gašenje |
+| Release | prigušenje rukom kad pustiš tipku |
+| Width | stereo raspored modova |
+| Quality | 32 / 64 / 128 modova po glasu |
+
+MIDI: nota = veličina tijela, velocity = sila udarca, pitch bend ±2 polutona, sustain pedal drži.
+
+## Mikser i izlazi
+
+- Svaki engine ima svoj **VOLUME** potenciometar, ON/OFF taster, pan i širinu; **MASTER** je u zaglavlju.
+- Master lanac: volumen → limiter sa lookahead-om (−1 dBFS) → zaštita od klipovanja (ne aktivira se u praksi).
+- **Posebni izlazi:** plugin ima glavni stereo izlaz i po jedan stereo izlaz za Engine One, SuperSaw i Sample Synth.
+  U DAW-u uključi multi-output verziju (u Logic-u: *Multi-Output* instanca), pa za Engine One izaberi
+  `ENGINE ONE OUT = Engine One Out`. Izlazi za SuperSaw i Sample Synth su tihi dok ti engine-i ne budu napravljeni.
+
+## MOD — modulacija
+
+Svaki slot matrice: **izvor → cilj → količina** (−100 % do +100 %; dupli klik vraća na 0).
+
+- Izvori: LFO 1, LFO 2, Mod Env, Velocity, Note (C3 = 0), Mod Wheel (CC1), Aftertouch, Expression (CC11),
+  Random (nova vrijednost na svaku notu).
+- Ciljevi: E1 Cutoff (±5 oktava), E1 Resonance, E1 Drive, E1 Morph, E1 Damping (±2 oktave trajanja),
+  E1 Size (±24 polutona), E1 Position, E1 Volume (±24 dB), E1 Pan, Events Volume (±24 dB), LFO 1 Rate, LFO 2 Rate.
+- Više slotova na isti cilj se sabira. Modulacija se računa svakih 16 uzoraka i ne pravi klikove.
+- Filter je zajednički za cijeli Engine One (posle tijela, prije miksera); Key Track prati posljednju odsviranu notu.
+
+Demo kroz cijeli plugin: `./build/Plugin/plugin_render_artefacts/Release/plugin_render demo.wav`
+
+## SPECTRAL — spektralna obrada
+
+Svaki engine ima svoj modul (FFT sa phase vocoder-om). Isključen ne radi ništa i ne troši procesor.
+
+| Kontrola | Šta radi |
+|---|---|
+| ON | uključuje modul (meki prelaz, bez klika) |
+| FREEZE | zamrzne trenutni spektar u beskonačan dron |
+| MIX | odnos suvog i obrađenog zvuka |
+| BLUR | razmazuje spektar kroz vrijeme (spektralni "reverb", do ~1,5 s) |
+| SHIFT | pomjera sve parcijale za ±24 polutona (bez promjene trajanja) |
+| CONTRAST | izoštrava harmonike naspram šuma |
+| TILT | spektralni filter, ±6 dB po oktavi oko 1 kHz |
+
+- Kad je uključen, obrađeni zvuk kasni jedan FFT kadar (~43 ms). To se namjerno ne prijavljuje DAW-u, da instrument
+  ostane svirljiv uživo; suvi dio u MIX-u je poravnat sa obrađenim.
+- SHIFT drži nivo u granici od 1 dB od −12 do +19 polutona. Kod velikog pomaka naniže na niskim tonovima susjedni
+  parcijali se stapaju i nivo pada (granica rezolucije FFT-a).
+- Modulacija: E1 / Events Spec Shift (±24 polutona) i Spec Blur su ciljevi u matrici.
+
+Demo: `plugin_render spektral.wav spectral`
+
+## PRESETI
+
+Traka na dnu: `<` i `>` listaju, padajući meni bira, **SAVE** čuva.
+
+- **Patch** čuva cijeli zvuk: oba engine-a, filter, spektralne module, modulaciju i mikser. Ne dira
+  izbor izlaza (Main / Engine One Out), jer je to podešavanje tvog DAW projekta.
+- **Engine One** čuva samo Engine One (tijelo, filter, spektralni modul). **Sound Events** samo događaje.
+  Tako možeš zamijeniti zvuk jednog engine-a, a ostalo ostaje kako jeste.
+- Pri učitavanju se postavlja svaki parametar tog opsega: šta preset ne sadrži vraća se na podrazumijevano,
+  pa stari preset zvuči isto kao kad je sačuvan. Nepoznati parametri iz novijih verzija se preskaču.
+- Fabrički preseti: Init, Steel Cathedral, Glass Shimmer, Dark Plate Drone, Wooden Pulse, Velocity Gong,
+  Impact Slam, Sub Drop Abyss, Spectral Riser (patch); Ceramic Bells, Rubber Thud (Engine One); Glass Impact (Sound Events).
+- Tvoji preseti su obični tekstualni fajlovi `.monolith` u `Documents/MONOLITH/Presets`
+  (meni → "Open preset folder…"). Možeš ih kopirati, slati ili brisati ručno.
+- Fabrički patch preseti su i "programi" u DAW-u (Logic: meni preseta plugin-a).
+
+## ENGINE ONE — analogna sekcija (Faza 3)
+
+Na stranici ENGINE ONE: **SOURCE** bira šta svira, tasteri **MATTER / ANALOG** biraju koji dio vidiš.
+
+| Source | Šta svira |
+|---|---|
+| Matter | samo MATTER tijelo (kao do sada; stari projekti se otvaraju ovako) |
+| Analog | samo analogna sekcija |
+| Analog > Body | analogni ton pobuđuje MATTER tijelo ("gudalo na metalu") |
+| Layer | oba paralelno |
+
+**Oscilatori (×2, CEM3340 stil, originalni kod):** saw, triangle i pulse iz istog saw jezgra, mogu zajedno;
+PW 5–95 %; octave, semitone, fine; hard sync (Osc 1 resetuje Osc 2). Svaki skok talasa je ispravljen tabelarnim
+BLEP/BLAMP-om: izmjereno je da su alias proizvodi ispod −80 dB za ton od 2 kHz na 48 kHz, i sa sync-om i PWM-om;
+visina je tačna na ±1 cent (drift isključen). Cijena je 16 uzoraka (0,3 ms) kašnjenja oscilatora.
+
+**Mikser:** Osc 1, Osc 2, sub (kvadrat −1 ili −2 oktave), šum (bijeli/roze), blaga saturacija.
+**Poly-Mod:** Osc 2 → visina i PW Osc 1 i cutoff (audio brzinom); filter envelope → visina i PW Osc 1.
+**Filter i pojačalo (po glasu):** ladder 24 dB/okt sa rezonancom (do samooscilacije) i drive-om, key tracking,
+ADSR za filter i za amplitudu, osjetljivost na velocity. **Karakter:** drift visine 0–10 centi po oscilatoru,
+sitna asimetrija PW po glasu, slobodna faza ili reset na noti, stereo spread između glasova. 16 glasova.
+
+**Analog > Body:** BODY DRIVE zasićuje ton koji ulazi u tijelo, DIRECT vraća dio čistog analognog tona,
+STRIKE ostavlja malo udarca samog tijela. Nivo tijela automatski prati ton koji ga pobuđuje (rezonantno tijelo
+bi inače ton na svom modu pojačalo i hiljadu puta); kad analogna nota završi, tijelo dozvoni prirodno.
+
+MPE radi i za analogne glasove (bend po noti; pritisak otvara filter te note do 2 oktave).
+U matrici su novi ciljevi: E1 Analog Cutoff, E1 Analog PW, E1 Osc 2 Pitch.
+Novi fabrički preseti: Analog Brass, Sync Lead, Poly-Mod Bell, Bowed Steel, Glass Bow Pad,
+Prophet Over Bell, Analog Bass (Engine One).
+
+## MPE
+
+Izbornik u zaglavlju: **MPE Off / ±24 / ±48 / ±96** (opseg pitch bend-a po noti; većina MPE kontrolera
+koristi ±48). Raspored je standardna donja zona: kanal 1 je glavni (pedala, mod wheel, zajednički bend ±2),
+kanali 2–16 nose po jednu notu.
+
+- **Bend po noti**: svaka nota u Engine One klizi posebno; ista tipka na drugom kanalu ostaje gdje jeste.
+- **Pritisak po noti**: jači pritisak drži tijelo da zvoni duže (do 4×). Pritisak ide i u matricu kao
+  izvor *Aftertouch*.
+- **Timbre / slide (CC74)**: novi izvor u matrici, *Timbre (CC74)* — radi i sa običnim kontrolerima.
+- Polifonični aftertouch i bez MPE-a produžava zvonjenje pritisnute note.
+- Sound Events ostaju "one-shot" događaji: MPE izraz po noti važi za Engine One.
+
+## Napomene
+
+- Licence: za ličnu upotrebu sve je besplatno (JUCE pod AGPLv3, VST3 SDK pod MIT). Ako MONOLITH
+  ikad daješ drugima, prvo treba ponovo pregledati licence.
+- Druga JUCE verzija: `-DMONOLITH_JUCE_TAG=<oznaka verzije>`, ili lokalni JUCE: `-DMONOLITH_JUCE_PATH=/putanja/do/JUCE`.
+- Vrijednosti materijala u `Engines/Matter/include/monolith/matter/Materials.h` su početne vrijednosti za
+  podešavanje po sluhu.
