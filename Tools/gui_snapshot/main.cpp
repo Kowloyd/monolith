@@ -5,6 +5,8 @@
 // usage: gui_snapshot [output-prefix]
 
 #include "PluginEditor.h"
+
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginProcessor.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -60,6 +62,45 @@ int main (int argc, char** argv)
     if (! renderPage ("_analog"))
         return 1;
     if (monolithEditor != nullptr) monolithEditor->showEngineOneView (false);
+    // SAMPLE SYNTH with a real (generated) recording: a decaying bell-like tone, looped.
+    {
+        const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("monolith_snapshot_bell.wav");
+        juce::AudioBuffer<float> b (2, 96000);
+        for (int i = 0; i < 96000; ++i)
+        {
+            const float t = (float) i / 48000.0f, env = std::exp (-2.2f * t) * std::min (1.0f, t * 400.0f);
+            const float v = env * (0.55f * std::sin (2.0f * 3.14159f * 220.0f * t) + 0.25f * std::sin (2.0f * 3.14159f * 553.0f * t)
+                                   + 0.12f * std::sin (2.0f * 3.14159f * 1197.0f * t));
+            b.setSample (0, i, v);
+            b.setSample (1, i, v * 0.9f);
+        }
+        juce::WavAudioFormat wav;
+        file.deleteFile();
+        std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::FileOutputStream> (file);
+        if (auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (24)))
+            writer->writeFromAudioSampleBuffer (b, 0, 96000);
+        auto zone = SampleLibrary::makeZone (file, 0, 127, 57);
+        zone.setProperty ("name", "Bell Tone", nullptr);
+        zone.setProperty ("loop", 1, nullptr);
+        zone.setProperty ("loopStart", 30000, nullptr);
+        zone.setProperty ("loopEnd", 70000, nullptr);
+        zone.setProperty ("end", 90000, nullptr);
+        processor.sampleZones().appendChild (zone, nullptr);
+        processor.rebuildSampleSynth();
+        processor.sampleLibrary.waitUntilIdle (10000);
+        processor.applySampleFixes();
+        if (monolithEditor != nullptr)
+        {
+            monolithEditor->showPage (Page::SampleSynth);
+            monolithEditor->samplePage().addFiles ({}, false);   // refresh the zone list
+        }
+        if (! renderPage ("_sample"))
+            return 1;
+        if (monolithEditor != nullptr) monolithEditor->samplePage().showSubPage (4);
+        if (! renderPage ("_sample_fx"))
+            return 1;
+        if (monolithEditor != nullptr) monolithEditor->samplePage().showSubPage (0);
+    }
     if (monolithEditor != nullptr) monolithEditor->showPage (Page::Mixer);
     if (! renderPage ("_mixer"))
         return 1;

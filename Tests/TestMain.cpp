@@ -13,6 +13,8 @@
 #include "monolith/matter/MatterEngine.h"
 #include "monolith/analog/AnalogEngine.h"
 #include "monolith/analog/BodyLink.h"
+#include "monolith/sample/SampleEngine.h"
+#include "monolith/core/SampleFx.h"
 
 #include <atomic>
 #include <cmath>
@@ -1187,25 +1189,32 @@ static void testCemAlias()
 }
 
 // Frequency from the phase advance of the fundamental between two windows: sub-cent precision.
+// Two steps: windows 20 ms apart give an estimate without phase ambiguity (+-25 Hz),
+// windows 1 s apart then refine it.
 static double measureFreq (const std::vector<float>& x, double guess, double sr)
 {
-    auto phaseAt = [&] (size_t start, size_t len)
+    auto phaseAt = [&] (double f, size_t start, size_t len)
     {
         double re = 0.0, im = 0.0;
         for (size_t i = 0; i < len; ++i)
         {
             const double w = 0.5 - 0.5 * std::cos (2.0 * M_PI * (double) i / (double) (len - 1));
-            const double a = 2.0 * M_PI * guess * (double) (start + i) / sr;
+            const double a = 2.0 * M_PI * f * (double) (start + i) / sr;
             re += x[start + i] * w * std::cos (a);
             im -= x[start + i] * w * std::sin (a);
         }
         return std::atan2 (im, re);
     };
-    const size_t len = 16384, s1 = 2000, s2 = s1 + (size_t) sr;   // windows 1 s apart
-    double d = phaseAt (s2, len) - phaseAt (s1, len);
-    while (d > M_PI) d -= 2.0 * M_PI;
-    while (d < -M_PI) d += 2.0 * M_PI;
-    return guess + d / (2.0 * M_PI * (double) (s2 - s1) / sr);
+    auto refine = [&] (double f, size_t gap)
+    {
+        const size_t len = 16384, s1 = 2000, s2 = s1 + gap;
+        double d = phaseAt (f, s2, len) - phaseAt (f, s1, len);
+        while (d > M_PI) d -= 2.0 * M_PI;
+        while (d < -M_PI) d += 2.0 * M_PI;
+        return f + d / (2.0 * M_PI * (double) gap / sr);
+    };
+    const double coarse = refine (guess, (size_t) (sr / 50.0));
+    return refine (coarse, (size_t) sr);
 }
 
 static void testCemTuning()
@@ -1550,6 +1559,259 @@ static void testBodyNoStuckVoices()
            "no stuck voices after stealing (analog %d, body %d)", rig.analog.activeVoiceCount(), rig.body.activeVoiceCount());
 }
 
+// ---------------------------------------------------------------------------
+// Sample Synth (Engine Three)
+// ---------------------------------------------------------------------------
+
+namespace ss = monolith::sample;
+
+static std::shared_ptr<ss::SampleData> makeSample (std::vector<float> l, std::vector<float> r, double rate)
+{
+    const float* ch[2] = { l.data(), r.empty() ? l.data() : r.data() };
+    return ss::SampleData::fromChannels (ch, r.empty() ? 1 : 2, (int) l.size(), rate, "test");
+}
+
+static ss::SampleParams exactParams (ss::Interpolation mode)
+{
+    ss::SampleParams p;
+    p.interpolation = mode;
+    p.attack = 0.0f; p.sustain = 1.0f; p.velocity = 0.0f; p.gainDb = 0.0f; p.release = 0.05f;
+    return p;
+}
+
+// Renders the engine in 256-sample blocks; 'at' runs before each block.
+static std::pair<std::vector<float>, std::vector<float>> runSample (ss::SampleEngine& e, int len, std::function<void (int)> at = {})
+{
+    std::vector<float> l ((size_t) len, 0.0f), r ((size_t) len, 0.0f);
+    for (int pos = 0; pos < len; pos += 256)
+    {
+        if (at) at (pos);
+        gInAudio = true;
+        e.process ({ l.data() + pos, r.data() + pos, std::min (256, len - pos) });
+        gInAudio = false;
+    }
+    return { l, r };
+}
+
+static ss::SampleInstrument* oneZone (std::shared_ptr<const ss::SampleData> s, int root = 60)
+{
+    auto* inst = new ss::SampleInstrument();
+    ss::Zone z;
+    z.sample = std::move (s);
+    z.root = root;
+    inst->zones.push_back (z);
+    return inst;
+}
+
+static void testSampleRootIdentity()
+{
+    // The spec's criterion: playback at the root note is identical to the source.
+    Pcg32 rng (3);
+    std::vector<float> l (30000), r (30000);
+    for (size_t i = 0; i < l.size(); ++i) { l[i] = 0.8f * rng.nextBipolar(); r[i] = 0.5f * rng.nextBipolar(); }
+    for (int m = 0; m < (int) ss::Interpolation::Count; ++m)
+        for (const bool stereo : { false, true })
+        {
+            ss::SampleEngine e;
+            e.prepare (48000.0f);
+            e.setParams (exactParams ((ss::Interpolation) m));
+            e.submit (oneZone (makeSample (l, stereo ? r : std::vector<float> {}, 48000.0)));
+            auto out = runSample (e, 32768, [&] (int pos) { if (pos == 0) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (60, 1.0f); } });
+            bool same = true;
+            for (size_t i = 0; i < l.size(); ++i)
+                if (out.first[i] != l[i] || out.second[i] != (stereo ? r[i] : l[i])) { same = false; break; }
+            const bool silentAfter = rms (out.first, l.size() + 16, 1000) == 0.0;
+            CHECK (same && silentAfter, "%s, %s: root-note playback must be bit-identical to the source",
+                   ss::interpolationName ((ss::Interpolation) m), stereo ? "stereo" : "mono");
+        }
+}
+
+static void testSamplePitchAndRate()
+{
+    // A 44.1 kHz recording of 1 kHz, played at 48 kHz: root = 1 kHz exactly, +12 = 2 kHz, -7 = a fifth down.
+    std::vector<float> tone (44100 * 3);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * (float) std::sin (2.0 * M_PI * 1000.0 * (double) i / 44100.0);
+    for (const auto& [semis, expect] : { std::pair<int, double> { 0, 1000.0 }, { 12, 2000.0 }, { -7, 1000.0 * std::pow (2.0, -7.0 / 12.0) } })
+    {
+        ss::SampleEngine e;
+        e.prepare (48000.0f);
+        e.setParams (exactParams (ss::Interpolation::Sinc));
+        e.submit (oneZone (makeSample (tone, {}, 44100.0)));
+        auto out = runSample (e, 72000, [&] (int pos) { if (pos == 0) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (60 + semis, 1.0f); } });
+        const double cents = 1200.0 * std::log2 (measureFreq (out.first, expect * 1.0003, 48000.0) / expect);
+        CHECK (std::fabs (cents) < 0.5, "%+d st from a 44.1 kHz file at 48 kHz: %.3f cents off", semis, cents);
+    }
+}
+
+static void testSampleSincAntiAlias()
+{
+    // 15 kHz played two octaves up (60 kHz): nothing may fold back into the audio band.
+    std::vector<float> tone (48000 * 2);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * (float) std::sin (2.0 * M_PI * 15000.0 * (double) i / 48000.0);
+    auto levelDb = [&] (ss::Interpolation m)
+    {
+        ss::SampleEngine e;
+        e.prepare (48000.0f);
+        e.setParams (exactParams (m));
+        e.submit (oneZone (makeSample (tone, {}, 48000.0)));
+        auto out = runSample (e, 20000, [&] (int pos) { if (pos == 0) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (84, 1.0f); } });
+        return 20.0 * std::log10 (rms (out.first, 2000, 16000) / (0.5 / std::sqrt (2.0)) + 1.0e-12);
+    };
+    const double sinc = levelDb (ss::Interpolation::Sinc), linear = levelDb (ss::Interpolation::Linear);
+    CHECK (sinc < -45.0, "sinc: a 60 kHz partial must not alias into the band (%.1f dB)", sinc);
+    CHECK (linear > sinc + 20.0, "linear interpolation aliases clearly more (%.1f dB) - sinc is doing its job", linear);
+}
+
+static void testSampleLoops()
+{
+    // Exactly 100-sample periods; a loop over 10 periods must continue the sine seamlessly.
+    std::vector<float> tone (5000);
+    for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.5f * (float) std::sin (2.0 * M_PI * (double) i / 100.0);
+    auto make = [&] (ss::LoopMode mode)
+    {
+        auto* inst = oneZone (makeSample (tone, {}, 48000.0));
+        auto& z = inst->zones[0];
+        z.loop = mode; z.loopStart = 1000; z.loopEnd = 2000;
+        return inst;
+    };
+    {
+        ss::SampleEngine e;
+        e.prepare (48000.0f);
+        e.setParams (exactParams (ss::Interpolation::Sinc));
+        e.submit (make (ss::LoopMode::Forward));
+        auto out = runSample (e, 48000, [&] (int pos) { if (pos == 0) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (60, 1.0f); } });
+        float err = 0.0f;
+        for (size_t i = 0; i < out.first.size(); ++i)
+            err = std::max (err, std::fabs (out.first[i] - 0.5f * (float) std::sin (2.0 * M_PI * (double) i / 100.0)));
+        CHECK (err < 1.0e-3f, "forward loop over whole periods must be seamless for 1 s (err %.2e)", (double) err);
+    }
+    {
+        ss::SampleEngine e;
+        e.prepare (48000.0f);
+        e.setParams (exactParams (ss::Interpolation::Cubic));
+        e.submit (make (ss::LoopMode::PingPong));
+        auto out = runSample (e, 48000, [&] (int pos) { if (pos == 0) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (60, 1.0f); } });
+        CHECK (rms (out.first, 40000, 8000) > 0.2 && e.activeVoiceCount() == 1, "ping-pong keeps the note alive past the sample's end");
+    }
+    {
+        // Until release: loops while held, then plays out to the end and stops.
+        ss::SampleEngine e;
+        e.prepare (48000.0f);
+        auto p = exactParams (ss::Interpolation::Sinc);
+        p.release = 5.0f;   // a long release: the end of the sample must end the voice first
+        e.setParams (p);
+        e.submit (make (ss::LoopMode::ForwardUntilRelease));
+        runSample (e, 24000, [&] (int pos) { if (pos == 0) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (60, 1.0f); } });
+        CHECK (e.activeVoiceCount() == 1, "held: still looping after 0.5 s");
+        e.noteOff (60);
+        runSample (e, 9600);
+        CHECK (e.activeVoiceCount() == 0, "released: plays to the end of the sample, then stops");
+    }
+}
+
+static ss::SampleInstrument* dcZones (std::initializer_list<std::tuple<int, int, int, int, int, float>> spec)
+{
+    // (keyLo, keyHi, velLo, velHi, rrGroup, dc value)
+    auto* inst = new ss::SampleInstrument();
+    for (const auto& [klo, khi, vlo, vhi, rr, value] : spec)
+    {
+        ss::Zone z;
+        z.sample = makeSample (std::vector<float> (4800, value), {}, 48000.0);
+        z.keyLo = klo; z.keyHi = khi; z.velLo = vlo; z.velHi = vhi; z.rrGroup = rr; z.root = 60;
+        inst->zones.push_back (z);
+    }
+    return inst;
+}
+
+static float levelOfNote (ss::SampleEngine& e, int note, float vel)
+{
+    auto out = runSample (e, 512, [&] (int pos) { if (pos == 0) e.noteOn (note, vel); });
+    const float v = out.first[300];
+    e.allNotesOff();
+    runSample (e, 1024);
+    return v;
+}
+
+static void testSampleZonesAndRoundRobin()
+{
+    ss::SampleEngine e;
+    e.prepare (48000.0f);
+    e.setParams (exactParams (ss::Interpolation::Linear));
+    e.submit (dcZones ({ { 0, 59, 1, 127, 0, 0.1f }, { 60, 127, 1, 63, 0, 0.2f }, { 60, 127, 64, 127, 0, 0.3f },
+                         { 100, 100, 1, 127, 1, 0.01f }, { 100, 100, 1, 127, 1, 0.02f }, { 100, 100, 1, 127, 1, 0.03f } }));
+    runSample (e, 256);
+    CHECK (std::fabs (levelOfNote (e, 40, 1.0f) - 0.1f) < 1.0e-5f, "key 40 plays the low zone");
+    CHECK (std::fabs (levelOfNote (e, 70, 0.3f) - 0.2f) < 1.0e-5f, "key 70 soft plays the soft layer");
+    CHECK (std::fabs (levelOfNote (e, 70, 0.9f) - 0.3f) < 1.0e-5f, "key 70 hard plays the hard layer");
+    float seq[4];
+    for (auto& v : seq) v = levelOfNote (e, 100, 0.3f) - 0.2f;   // key 100 also hits the soft layer (0.2)
+    CHECK (std::fabs (seq[0] - 0.01f) < 1.0e-5f && std::fabs (seq[1] - 0.02f) < 1.0e-5f
+           && std::fabs (seq[2] - 0.03f) < 1.0e-5f && std::fabs (seq[3] - 0.01f) < 1.0e-5f,
+           "round-robin takes turns (%.3f %.3f %.3f %.3f)", (double) seq[0], (double) seq[1], (double) seq[2], (double) seq[3]);
+}
+
+static void testSampleInstrumentSwapIsSafe()
+{
+    ss::SampleEngine e;
+    e.prepare (48000.0f);
+    e.setParams (exactParams (ss::Interpolation::Sinc));
+    auto a = makeSample (std::vector<float> (48000 * 2, 0.25f), {}, 48000.0);
+    std::weak_ptr<ss::SampleData> watchA = a;
+    e.submit (oneZone (a));
+    a.reset();
+    runSample (e, 256);
+    e.noteOn (60, 1.0f);
+    gAudioAllocations = 0;
+    runSample (e, 2048);
+
+    // Swap while the note plays: the old instrument must outlive its voice.
+    e.submit (oneZone (makeSample (std::vector<float> (4800, 0.5f), {}, 48000.0)));
+    auto during = runSample (e, 4096);
+    e.collectGarbage();
+    CHECK (! watchA.expired() && std::fabs (during.first[4000] - 0.25f) < 1.0e-5f, "the playing note keeps its sample after the swap");
+    CHECK (gAudioAllocations.load() == 0, "swapping instruments must not allocate on the audio thread (%ld)", gAudioAllocations.load());
+    e.noteOff (60);
+    runSample (e, 48000);
+    e.collectGarbage();
+    CHECK (watchA.expired(), "once no voice uses it, the old instrument is freed (on the message thread)");
+    e.noteOn (60, 1.0f);
+    auto after = runSample (e, 512);
+    CHECK (std::fabs (after.first[300] - 0.5f) < 1.0e-5f, "new notes play the new instrument");
+}
+
+static void testSampleFx()
+{
+    std::vector<float> x (4800), y;
+    for (size_t i = 0; i < x.size(); ++i) x[i] = 0.7f * (float) std::sin (2.0 * M_PI * 220.0 * (double) i / 48000.0);
+    auto run = [&] (SampleFxParams p)
+    {
+        SampleFx fx;
+        fx.prepare (48000.0f);
+        fx.setParameters (p);
+        std::vector<float> l = x, r = x;
+        fx.process (l.data(), r.data(), (int) l.size());
+        return l;
+    };
+    CHECK (run ({}) == x, "all effects off: untouched");
+    SampleFxParams bits; bits.bits = 3.0f;
+    const auto b = run (bits);
+    std::vector<float> levels;
+    for (float v : b) if (std::find (levels.begin(), levels.end(), v) == levels.end()) levels.push_back (v);
+    CHECK (levels.size() <= 9, "3 bits leave at most 9 levels (%zu)", levels.size());
+    SampleFxParams rate; rate.rateHz = 4800.0f;
+    const auto d = run (rate);
+    int changes = 0;
+    for (size_t i = 1; i < d.size(); ++i) if (d[i] != d[i - 1]) ++changes;
+    CHECK (std::abs (changes - 480) <= 2, "4.8 kHz decimation changes value 4800 times a second (%d in 0.1 s)", changes);
+    bool bounded = true;
+    for (int t = 0; t < (int) DistortionType::Count; ++t)
+    {
+        SampleFxParams dist; dist.type = (DistortionType) t; dist.drive = 1.0f;
+        for (float v : run (dist)) bounded = bounded && std::isfinite (v) && std::fabs (v) < 1.5f;
+    }
+    CHECK (bounded, "every distortion type at full drive stays finite and bounded");
+}
+
 int main()
 {
     struct T { const char* name; std::function<void()> fn; };
@@ -1608,6 +1870,13 @@ int main()
         { "analog->body: level and colour",           testBodyLevelAndColour },
         { "analog->body: rings on, then ends",        testBodyRingsOnAndEnds },
         { "analog->body: no stuck voices",            testBodyNoStuckVoices },
+        { "sample: root note bit-identical (spec)",   testSampleRootIdentity },
+        { "sample: pitch and sample-rate exact",      testSamplePitchAndRate },
+        { "sample: sinc anti-aliasing",               testSampleSincAntiAlias },
+        { "sample: loops (forward, ping-pong, rel.)", testSampleLoops },
+        { "sample: key/velocity zones, round-robin",  testSampleZonesAndRoundRobin },
+        { "sample: instrument swap is RT-safe",       testSampleInstrumentSwapIsSafe },
+        { "sample fx: bits, rate, distortion",        testSampleFx },
     };
 
     for (const auto& t : tests)

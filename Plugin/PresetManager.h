@@ -2,12 +2,19 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <functional>
+
 // Presets with engine subtrees.
 //
 //   Patch       every parameter except output routing (a DAW multi-out setup
 //               is session work and must survive loading a sound)
 //   Engine One  only Engine One's sound: matter.*, e1.* (body, filter, spectral)
 //   Events      only the Sound Events: event.*, events.*
+//   SampleSynth only the Sample Synth: ss.* and its zones (samples by path + hash)
+//
+// The Sample Synth's zones are a ValueTree (SAMPLE_SYNTH), saved with Patch and
+// SampleSynth presets. A preset without zones (all factory presets) leaves the
+// loaded samples alone.
 //
 // Loading a preset sets every parameter of its scope: values the file holds,
 // defaults for the rest, so an older preset sounds as it did when it was saved.
@@ -15,7 +22,7 @@
 //
 // Factory presets live in the code; user presets are XML files (.monolith) in
 // Documents/MONOLITH/Presets. Factory patch presets are also the host's programs.
-enum class PresetScope { Patch = 0, EngineOne, Events };
+enum class PresetScope { Patch = 0, EngineOne, Events, SampleSynth };
 
 struct PresetInfo
 {
@@ -61,6 +68,9 @@ public:
     // Serialisation (also used by the tests).
     juce::ValueTree capture (const juce::String& name, const juce::String& category, PresetScope scope) const;
     void apply (const juce::ValueTree& preset);
+
+    // Called after a preset replaced the Sample Synth's zones (message thread).
+    std::function<void()> onSampleZonesLoaded;
 
 private:
     void setCurrentName (const juce::String& name);

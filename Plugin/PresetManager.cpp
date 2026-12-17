@@ -162,6 +162,7 @@ PresetScope scopeFromTag (const String& tag)
 {
     if (tag == "engine1") return PresetScope::EngineOne;
     if (tag == "events")  return PresetScope::Events;
+    if (tag == "samplesynth") return PresetScope::SampleSynth;
     return PresetScope::Patch;
 }
 } // namespace
@@ -177,7 +178,8 @@ bool PresetManager::inScope (const String& id, PresetScope scope)
     {
         case PresetScope::EngineOne: return id.startsWith ("matter.") || id.startsWith ("e1.");
         case PresetScope::Events:    return id.startsWith ("event.") || id.startsWith ("events.");
-        case PresetScope::Patch:     return id != "mix.e1.output";   // routing belongs to the session
+        case PresetScope::SampleSynth: return id.startsWith ("ss.");
+        case PresetScope::Patch:     return id != "mix.e1.output" && id != "mix.ss.output";   // routing belongs to the session
     }
     return false;
 }
@@ -188,6 +190,7 @@ String PresetManager::scopeName (PresetScope s)
     {
         case PresetScope::EngineOne: return "Engine One";
         case PresetScope::Events:    return "Sound Events";
+        case PresetScope::SampleSynth: return "Sample Synth";
         case PresetScope::Patch:     break;
     }
     return "Patch";
@@ -199,6 +202,7 @@ String PresetManager::scopeTag (PresetScope s)
     {
         case PresetScope::EngineOne: return "engine1";
         case PresetScope::Events:    return "events";
+        case PresetScope::SampleSynth: return "samplesynth";
         case PresetScope::Patch:     break;
     }
     return "patch";
@@ -291,6 +295,11 @@ ValueTree PresetManager::capture (const String& name, const String& category, Pr
                 child.setProperty ("value", rp->convertFrom0to1 (rp->getValue()), nullptr);
                 tree.appendChild (child, nullptr);
             }
+    if (scope == PresetScope::Patch || scope == PresetScope::SampleSynth)
+    {
+        const auto zones = apvts.state.getChildWithName ("SAMPLE_SYNTH");
+        tree.appendChild (zones.isValid() ? zones.createCopy() : ValueTree ("SAMPLE_SYNTH"), nullptr);
+    }
     return tree;
 }
 
@@ -314,6 +323,15 @@ void PresetManager::apply (const ValueTree& preset)
             rp->setValueNotifyingHost (normalised);
             rp->endChangeGesture();
         }
+    }
+    // Samples: only when the preset carries zones (user presets do; factory presets don't).
+    const auto zones = preset.getChildWithName ("SAMPLE_SYNTH");
+    if (zones.isValid() && (scope == PresetScope::Patch || scope == PresetScope::SampleSynth))
+    {
+        auto target = apvts.state.getOrCreateChildWithName ("SAMPLE_SYNTH", nullptr);
+        target.copyPropertiesAndChildrenFrom (zones, nullptr);
+        if (onSampleZonesLoaded)
+            onSampleZonesLoaded();
     }
     setCurrentName (preset.getProperty ("name").toString());
 }

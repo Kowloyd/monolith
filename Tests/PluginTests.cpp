@@ -697,6 +697,276 @@ static void testCpuAnalogBody()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Sample Synth (Phase 4)
+// ---------------------------------------------------------------------------
+
+static File sampleTestFolder (const char* name)
+{
+    auto f = File::getSpecialLocation (File::tempDirectory).getChildFile ("monolith_samples").getChildFile (name);
+    f.deleteRecursively();
+    f.createDirectory();
+    return f;
+}
+
+// Writes a test file; returns the exact float data that was written (after the format's quantisation).
+static bool writeAudio (const File& file, AudioFormat& format, const AudioBuffer<float>& data, int bits, double rate = 48000.0)
+{
+    file.deleteFile();
+    std::unique_ptr<OutputStream> out = std::make_unique<FileOutputStream> (file);
+    auto writer = format.createWriterFor (out, AudioFormatWriterOptions{}.withSampleRate (rate)
+                                                   .withNumChannels (data.getNumChannels()).withBitsPerSample (bits));
+    if (writer == nullptr)
+        return false;
+    return writer->writeFromAudioSampleBuffer (data, 0, data.getNumSamples());
+}
+
+static AudioBuffer<float> testSignal (int channels, int length, uint64 seed)
+{
+    monolith::Pcg32 rng (seed);
+    AudioBuffer<float> b (channels, length);
+    for (int c = 0; c < channels; ++c)
+        for (int i = 0; i < length; ++i)
+            b.setSample (c, i, 0.6f * std::sin (0.013f * (float) i * (float) (c + 1)) + 0.2f * rng.nextBipolar());
+    return b;
+}
+
+static void addZoneAndWait (MonolithProcessor& p, const File& file, int root = 60)
+{
+    auto zones = p.sampleZones();
+    zones.appendChild (SampleLibrary::makeZone (file, 0, 127, root), nullptr);
+    p.rebuildSampleSynth();
+    p.sampleLibrary.waitUntilIdle (20000);
+    AudioBuffer<float> b (p.getTotalNumOutputChannels(), 16);
+    MidiBuffer none;
+    p.processBlock (b, none);   // picks up the instrument
+}
+
+static void testSampleFormats()
+{
+    const auto folder = sampleTestFolder ("formats");
+    MonolithProcessor p;
+    WavAudioFormat wav;
+    AiffAudioFormat aiff;
+    FlacAudioFormat flac;
+    struct Case { AudioFormat* fmt; const char* ext; int bits; int channels; double tolerance; };
+    const Case cases[] = {
+        { &wav, "wav", 16, 1, 1.0 / 32767.0 }, { &wav, "wav", 24, 2, 1.0 / 8388607.0 }, { &wav, "wav", 32, 2, 1.0e-7 },
+        { &aiff, "aif", 24, 2, 1.0 / 8388607.0 }, { &flac, "flac", 16, 1, 1.0 / 32767.0 }, { &flac, "flac", 24, 2, 1.0 / 8388607.0 },
+    };
+    for (const auto& c : cases)
+    {
+        const auto src = testSignal (c.channels, 20000, 11);
+        const auto file = folder.getChildFile (String (c.bits) + "bit_" + String (c.channels) + "ch." + c.ext);
+        if (! writeAudio (file, *c.fmt, src, c.bits))
+        {
+            CHECK (false, "could not write %s", file.getFileName().toRawUTF8());
+            continue;
+        }
+        String err;
+        const auto data = p.sampleLibrary.readFile (file, err);
+        bool ok = data != nullptr && data->length == 20000 && data->numChannels == c.channels;
+        double worst = 0.0;
+        for (int ch = 0; ok && ch < c.channels; ++ch)
+            for (int i = 0; i < 20000; ++i)
+                worst = std::max (worst, (double) std::fabs (data->channel (ch)[i] - src.getSample (ch, i)));
+        CHECK (ok && worst <= c.tolerance * 1.01, "%s %d-bit %s: loads exactly (worst error %.2e)", c.ext, c.bits,
+               c.channels == 1 ? "mono" : "stereo", worst);
+    }
+    folder.deleteRecursively();
+}
+
+static void testSampleEndToEnd()
+{
+    // MIDI TO Sample Synth, root note, instant attack: the plugin output is the file, one limiter look-ahead later.
+    const auto folder = sampleTestFolder ("e2e");
+    const auto src = testSignal (2, 24000, 5);
+    WavAudioFormat wav;
+    const auto file = folder.getChildFile ("source.wav");
+    writeAudio (file, wav, src, 32);
+
+    MonolithProcessor p;
+    setParam (p, IDs::mode, 2.0f);   // MIDI TO: Sample Synth
+    setParam (p, MonolithProcessor::ssId ("attack").toRawUTF8(), 0.0f);
+    setParam (p, MonolithProcessor::ssId ("velocity").toRawUTF8(), 0.0f);
+    prepare (p, 48000.0, 512);
+    addZoneAndWait (p, file);
+    const auto lat = p.getLatencySamples();
+    AudioBuffer<float> buffer (p.getTotalNumOutputChannels(), 512);
+    std::vector<float> outL, outR;
+    for (int block = 0; block < 60; ++block)
+    {
+        MidiBuffer midi;
+        if (block == 0) midi.addEvent (MidiMessage::noteOn (1, 60, (uint8) 100), 0);
+        buffer.clear();
+        p.processBlock (buffer, midi);
+        outL.insert (outL.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + 512);
+        outR.insert (outR.end(), buffer.getReadPointer (1), buffer.getReadPointer (1) + 512);
+    }
+    double worst = 0.0;
+    for (int i = 0; i < 24000; ++i)
+    {
+        worst = std::max (worst, (double) std::fabs (outL[(size_t) (i + lat)] - src.getSample (0, i)));
+        worst = std::max (worst, (double) std::fabs (outR[(size_t) (i + lat)] - src.getSample (1, i)));
+    }
+    CHECK (worst < 1.0e-5, "root-note playback through the whole plugin equals the file (worst %.2e)", worst);
+    folder.deleteRecursively();
+}
+
+static void testSampleLoadDoesNotBlock()
+{
+    // A 60 s stereo file loads in the background while the audio keeps running on time.
+    const auto folder = sampleTestFolder ("big");
+    WavAudioFormat wav;
+    const auto file = folder.getChildFile ("long.wav");
+    writeAudio (file, wav, testSignal (2, 48000 * 60, 9), 24);
+
+    MonolithProcessor p;
+    setParam (p, IDs::mode, 3.0f);   // Engine One + Sample Synth
+    prepare (p, 48000.0, 512);
+    AudioBuffer<float> buffer (p.getTotalNumOutputChannels(), 512);
+    p.sampleZones().appendChild (SampleLibrary::makeZone (file, 0, 127, 60), nullptr);
+    p.rebuildSampleSynth();
+    double worstMs = 0.0;
+    int blocks = 0;
+    const auto t0 = Time::getMillisecondCounterHiRes();
+    while ((p.sampleLibrary.pendingJobs.load() > 0 || blocks < 20) && Time::getMillisecondCounterHiRes() - t0 < 20000.0)
+    {
+        MidiBuffer midi;
+        if (blocks % 40 == 0) midi.addEvent (MidiMessage::noteOn (1, 48 + blocks % 24, (uint8) 90), 0);
+        const auto b0 = Time::getMillisecondCounterHiRes();
+        p.processBlock (buffer, midi);
+        worstMs = std::max (worstMs, Time::getMillisecondCounterHiRes() - b0);
+        ++blocks;
+    }
+    const double loadMs = Time::getMillisecondCounterHiRes() - t0;
+    std::printf ("    loading took %.0f ms over %d audio blocks; slowest block %.2f ms (budget 10.7 ms)\n", loadMs, blocks, worstMs);
+    CHECK (blocks > 20 && worstMs < 5.0, "audio blocks must stay fast while a long file loads (slowest %.2f ms)", worstMs);
+    p.sampleLibrary.waitUntilIdle (5000);
+    MidiBuffer midi;
+    p.processBlock (buffer, midi);
+    CHECK (p.sampler.currentInstrument() != nullptr && p.sampler.currentInstrument()->zones.size() == 1, "and then it plays");
+    folder.deleteRecursively();
+}
+
+static void testSampleStateAndRelocation()
+{
+    const auto folderA = sampleTestFolder ("relocA"), folderB = sampleTestFolder ("relocB");
+    WavAudioFormat wav;
+    const auto file = folderA.getChildFile ("hit.wav");
+    writeAudio (file, wav, testSignal (1, 9600, 21), 24);
+
+    MemoryBlock state;
+    {
+        MonolithProcessor a;
+        setParam (a, IDs::mode, 2.0f);
+        prepare (a, 48000.0, 512);
+        addZoneAndWait (a, file, 64);
+        a.applySampleFixes();   // the loader learnt the file's hash
+        a.getStateInformation (state);
+        CHECK (SampleLibrary::hashFromString (a.sampleZones().getChild (0).getProperty ("hash").toString()) != 0,
+               "the saved zone carries the content hash");
+    }
+
+    // 1. Same place: by path.
+    {
+        MonolithProcessor b;
+        prepare (b, 48000.0, 512);
+        b.setStateInformation (state.getData(), (int) state.getSize());
+        b.sampleLibrary.waitUntilIdle (10000);
+        const auto r = render (b, 48000.0, 512, 0.3, noteAtStart (64, 100));
+        CHECK (r.mainRms > 1.0e-3, "a project reopens with its sample (by path)");
+    }
+
+    // 2. The file moved (and was renamed): found again by its hash in a library folder.
+    const auto moved = folderB.getChildFile ("renamed_hit.wav");
+    file.moveFileTo (moved);
+    {
+        MonolithProcessor c;
+        c.sampleLibrary.setFolders ({ folderB }, false);
+        prepare (c, 48000.0, 512);
+        c.setStateInformation (state.getData(), (int) state.getSize());
+        c.sampleLibrary.waitUntilIdle (20000);
+        const auto r = render (c, 48000.0, 512, 0.3, noteAtStart (64, 100));
+        c.applySampleFixes();
+        CHECK (r.mainRms > 1.0e-3, "a moved and renamed sample is found by its content hash");
+        CHECK (c.sampleZones().getChild (0).getProperty ("path").toString() == moved.getFullPathName(),
+               "the zone then points at the new place");
+    }
+
+    // 3. Gone everywhere: the project still opens, nothing plays, the error says why.
+    moved.deleteFile();
+    {
+        MonolithProcessor d;
+        d.sampleLibrary.setFolders ({ folderB }, false);
+        prepare (d, 48000.0, 512);
+        d.setStateInformation (state.getData(), (int) state.getSize());
+        d.sampleLibrary.waitUntilIdle (20000);
+        const auto r = render (d, 48000.0, 512, 0.3, noteAtStart (64, 100));
+        CHECK (r.finite && r.mainRms == 0.0 && d.sampleLibrary.lastError().contains ("not found"),
+               "a missing sample is reported, not a crash");
+    }
+    folderA.deleteRecursively();
+    folderB.deleteRecursively();
+}
+
+static void testSamplePresetsAndRouting()
+{
+    const auto folder = sampleTestFolder ("presets");
+    WavAudioFormat wav;
+    const auto file = folder.getChildFile ("pad.wav");
+    writeAudio (file, wav, testSignal (2, 48000, 31), 24);
+    const auto presetFolder = folder.getChildFile ("presets");
+
+    MonolithProcessor a;
+    a.presets.setUserFolder (presetFolder);
+    prepare (a, 48000.0, 512);
+    addZoneAndWait (a, file, 60);
+    a.applySampleFixes();
+    CHECK (a.presets.save ("My Sampler", "Tests", PresetScope::SampleSynth, false).wasOk(), "a Sample Synth preset saves");
+
+    MonolithProcessor b;
+    b.presets.setUserFolder (presetFolder);
+    setParam (b, IDs::mode, 2.0f);
+    prepare (b, 48000.0, 512);
+    CHECK (b.presets.loadFile (b.presets.fileFor ("My Sampler")), "and loads");
+    b.sampleLibrary.waitUntilIdle (10000);
+    const auto r = render (b, 48000.0, 512, 0.5, noteAtStart (60, 100));
+    CHECK (r.mainRms > 1.0e-3, "the preset brought its sample back");
+
+    // A factory preset (no zones) leaves the loaded samples alone.
+    b.presets.loadFactory (0);
+    b.sampleLibrary.waitUntilIdle (2000);
+    setParam (b, IDs::mode, 2.0f);
+    const auto r2 = render (b, 48000.0, 512, 0.5, noteAtStart (60, 100));
+    CHECK (r2.mainRms > 1.0e-3 && b.sampleZones().getNumChildren() == 1, "factory presets keep your samples");
+
+    // Separate output: with its bus enabled, the Sample Synth leaves Main.
+    MonolithProcessor c;
+    auto layout = c.getBusesLayout();
+    layout.outputBuses.getReference (MonolithProcessor::SampleSynthBus) = AudioChannelSet::stereo();
+    c.setBusesLayout (layout);
+    setParam (c, IDs::mode, 2.0f);
+    setParam (c, IDs::ssOutput, 1.0f);
+    prepare (c, 48000.0, 512);
+    addZoneAndWait (c, file, 60);
+    AudioBuffer<float> buffer (c.getTotalNumOutputChannels(), 512);
+    double mainSum = 0.0, busSum = 0.0;
+    for (int block = 0; block < 40; ++block)
+    {
+        MidiBuffer midi;
+        if (block == 0) midi.addEvent (MidiMessage::noteOn (1, 60, (uint8) 100), 0);
+        buffer.clear();
+        c.processBlock (buffer, midi);
+        auto main = c.getBusBuffer (buffer, false, 0);
+        auto bus = c.getBusBuffer (buffer, false, MonolithProcessor::SampleSynthBus);
+        mainSum += main.getRMSLevel (0, 0, 512);
+        busSum += bus.getRMSLevel (0, 0, 512);
+    }
+    CHECK (busSum > 0.1 && mainSum < 1.0e-6, "Sample Synth Out carries it alone (bus %.3f, main %.6f)", busSum, mainSum);
+    folder.deleteRecursively();
+}
+
 static void testOldProjectLoads()
 {
     // A v0.2 project: schema 1, no mixer parameters.
@@ -822,6 +1092,11 @@ int main()
         { "Engine One: analog filter only on analog",   testAnalogSectionResponds },
         { "Engine One: source switch while holding",    testSourceSwitchWhileHolding },
         { "CPU: Analog and Analog > Body, 8 voices",   testCpuAnalogBody },
+        { "Sample Synth: WAV / AIFF / FLAC, 16 / 24 / 32f",  testSampleFormats },
+        { "Sample Synth: root note through the plugin",       testSampleEndToEnd },
+        { "Sample Synth: loading never blocks audio",         testSampleLoadDoesNotBlock },
+        { "Sample Synth: projects, moved files (hash)",       testSampleStateAndRelocation },
+        { "Sample Synth: presets, outputs",                   testSamplePresetsAndRouting },
         { "old v0.2 project loads",                        testOldProjectLoads },
         { "sample rates 44.1-192 kHz, blocks 1-4096",      testBlockSizesAndRates },
         { "sample-accurate MIDI",                          testSampleAccurateMidi },

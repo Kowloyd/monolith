@@ -60,6 +60,20 @@ const char* const kAnFields[AnFieldCount] = {
     "body.drive", "body.direct", "body.strike",
 };
 
+// Sample Synth parameters: id suffix after "ss.", fixed order used by readSample().
+enum SsField
+{
+    SsInterp, SsAttack, SsDecay, SsSustain, SsRelease, SsVelocity, SsTranspose, SsFine, SsStart,
+    SsFilterType, SsCutoff, SsResonance, SsFilterDrive, SsKeyTrack,
+    SsFxType, SsFxDrive, SsFxMix, SsBits, SsRate,
+    SsFieldCount
+};
+const char* const kSsFields[SsFieldCount] = {
+    "interpolation", "attack", "decay", "sustain", "release", "velocity", "transpose", "fine", "start",
+    "filter.type", "filter.cutoff", "filter.resonance", "filter.drive", "filter.keytrack",
+    "fx.type", "fx.drive", "fx.mix", "fx.bits", "fx.rate",
+};
+
 juce::StringArray shapeNames()
 {
     juce::StringArray s;
@@ -104,7 +118,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
 
     // Sound Event Generator
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::mode, 1 }, "Play Mode",
-                     StringArray { "Engine One", "Sound Events" }, 0));
+                     StringArray { "Engine One", "Sound Events", "Sample Synth", "Engine One + Sample Synth" }, 0));
 
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::mpe, 1 }, "MPE",
                      StringArray { "MPE Off", CharPointer_UTF8 ("MPE \xc2\xb1" "24"), CharPointer_UTF8 ("MPE \xc2\xb1" "48"),
@@ -245,9 +259,73 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
                          AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
     }
 
+    // Sample Synth (Engine Three)
+    {
+        auto sp = [] (int f) { return ParameterID { MonolithProcessor::ssId (kSsFields[f]), 1 }; };
+        auto secs = [] (float v, int) { return v < 0.0005f ? String ("0 ms") : (v < 1.0f ? String (juce::roundToInt (v * 1000.0f)) + " ms" : String (v, 2) + " s"); };
+        auto timeRange = [] (float maxS, float centre) { NormalisableRange<float> r (0.0f, maxS); r.setSkewForCentre (centre); return r; };
+        p.push_back (std::make_unique<AudioParameterChoice> (sp (SsInterp), "Sample Interpolation",
+                         enumNames (monolith::sample::Interpolation::Count, monolith::sample::interpolationName), 2));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsAttack), "Sample Attack", timeRange (10.0f, 0.3f), 0.002f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsDecay), "Sample Decay", timeRange (10.0f, 0.5f), 0.5f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsSustain), "Sample Sustain", NormalisableRange<float> (0.0f, 1.0f), 1.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsRelease), "Sample Release", timeRange (20.0f, 0.5f), 0.25f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsVelocity), "Sample Velocity", NormalisableRange<float> (0.0f, 1.0f), 0.7f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTranspose), "Sample Transpose", NormalisableRange<float> (-48.0f, 48.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withLabel ("st")));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsFine), "Sample Fine", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
+                         AudioParameterFloatAttributes().withLabel ("ct")));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsStart), "Sample Start", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (sp (SsFilterType), "Sample Filter",
+                         enumNames (monolith::FilterType::Count, monolith::filterTypeName), 0));
+        NormalisableRange<float> ssCut (20.0f, 20000.0f);
+        ssCut.setSkewForCentre (1000.0f);
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsCutoff), "Sample Cutoff", ssCut, 8000.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (hz)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsResonance), "Sample Resonance", NormalisableRange<float> (0.0f, 1.0f), 0.2f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsFilterDrive), "Sample Filter Drive", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsKeyTrack), "Sample Key Track", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (sp (SsFxType), "Sample Distortion",
+                         enumNames (monolith::DistortionType::Count, monolith::distortionTypeName), 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsFxDrive), "Sample Drive", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsFxMix), "Sample Drive Mix", NormalisableRange<float> (0.0f, 1.0f), 1.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsBits), "Sample Bits", NormalisableRange<float> (1.0f, 24.0f, 0.1f), 24.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v >= 23.99f ? String ("Off") : String (v, 1) + " bit"; })));
+        NormalisableRange<float> rateRange (0.0f, 48000.0f);
+        rateRange.setSkewForCentre (8000.0f);
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsRate), "Sample Rate Reduce", rateRange, 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 1.0f ? String ("Off") : String (juce::roundToInt (v)) + " Hz"; })));
+
+        // Mixer channel
+        NormalisableRange<float> ssVol (-60.0f, 6.0f, 0.1f);
+        ssVol.setSkewForCentre (-12.0f);
+        p.push_back (std::make_unique<SwitchParameter> (ParameterID { IDs::ssOn, 1 }, "Sample Synth On", true));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::ssVolume, 1 }, "Sample Synth Volume", ssVol, 0.0f,
+                         AudioParameterFloatAttributes().withLabel ("dB")));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::ssPan, 1 }, "Sample Synth Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return std::abs (v) < 0.005f ? String ("C") : (v < 0 ? "L" : "R") + String (juce::roundToInt (std::abs (v) * 100.0f)); })));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::ssWidth, 1 }, "Sample Synth Width", NormalisableRange<float> (0.0f, 2.0f), 1.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::ssOutput, 1 }, "Sample Synth Output",
+                         StringArray { "Main", "Sample Synth Out" }, 0));
+    }
+
     // Spectral module per engine (OFF by default)
     for (const auto& [prefix, engineName] : { std::pair<const char*, const char*> { IDs::e1Spec, "Engine One" },
-                                              std::pair<const char*, const char*> { IDs::evSpec, "Events" } })
+                                              std::pair<const char*, const char*> { IDs::evSpec, "Events" },
+                                              std::pair<const char*, const char*> { IDs::ssSpec, "Sample Synth" } })
     {
         const String n = String (engineName) + " Spectral";
         p.push_back (std::make_unique<SwitchParameter> (ParameterID { specId (prefix, "on"), 1 }, n + " On", false));
@@ -358,7 +436,7 @@ MonolithProcessor::MonolithProcessor()
     pLfoShape[1] = apvts.getRawParameterValue (IDs::lfo2Shape);
     pLfoRate[1]  = apvts.getRawParameterValue (IDs::lfo2Rate);
     pLfoSync[1]  = apvts.getRawParameterValue (IDs::lfo2Sync);
-    for (auto [sp, prefix] : { std::pair<SpecParams*, const char*> { &e1SpecP, IDs::e1Spec }, { &evSpecP, IDs::evSpec } })
+    for (auto [sp, prefix] : { std::pair<SpecParams*, const char*> { &e1SpecP, IDs::e1Spec }, { &evSpecP, IDs::evSpec }, { &ssSpecP, IDs::ssSpec } })
     {
         sp->on       = apvts.getRawParameterValue (specId (prefix, "on"));
         sp->freeze   = apvts.getRawParameterValue (specId (prefix, "freeze"));
@@ -369,6 +447,15 @@ MonolithProcessor::MonolithProcessor()
         sp->tilt     = apvts.getRawParameterValue (specId (prefix, "tilt"));
     }
     presets.refresh();
+    presets.onSampleZonesLoaded = [this] { rebuildSampleSynth(); };
+    pSs.resize (SsFieldCount);
+    for (int f = 0; f < SsFieldCount; ++f)
+        pSs[(size_t) f] = apvts.getRawParameterValue (ssId (kSsFields[f]));
+    pSsOn = apvts.getRawParameterValue (IDs::ssOn);
+    pSsVolume = apvts.getRawParameterValue (IDs::ssVolume);
+    pSsPan = apvts.getRawParameterValue (IDs::ssPan);
+    pSsWidth = apvts.getRawParameterValue (IDs::ssWidth);
+    pSsOutput = apvts.getRawParameterValue (IDs::ssOutput);
     pSource = apvts.getRawParameterValue (IDs::e1Source);
     pAn.resize (AnFieldCount);
     for (int f = 0; f < AnFieldCount; ++f)
@@ -425,6 +512,18 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.reset();
     analog.prepare (static_cast<float> (sampleRate));
     analog.setParams (readAnalog());
+    sampler.prepare (static_cast<float> (sampleRate));
+    auditionSampler.prepare (static_cast<float> (sampleRate));
+    {
+        monolith::sample::SampleParams a;
+        a.attack = 0.0f; a.sustain = 1.0f; a.release = 0.05f; a.velocity = 0.0f;
+        auditionSampler.setParams (a);
+    }
+    ssFilter.prepare (static_cast<float> (sampleRate));
+    ssFx.prepare (static_cast<float> (sampleRate));
+    ssSpectral.prepare (static_cast<float> (sampleRate));
+    ssStrip.prepare (static_cast<float> (sampleRate));
+    ssLimiter.prepare (static_cast<float> (sampleRate));
     lastSource = (int) getSource();
 
     events.prepare ({ sampleRate, samplesPerBlock });
@@ -435,6 +534,7 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratchCapacity = juce::jmax (32, samplesPerBlock);
     engineOneScratch.setSize (2, scratchCapacity, false, true, false);
     eventsScratch.setSize (2, scratchCapacity, false, true, false);
+    sampleScratch.setSize (2, scratchCapacity, false, true, false);
 
     const auto sr = static_cast<float> (sampleRate);
     engineOneStrip.prepare (sr);
@@ -446,6 +546,7 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engineOneStrip.setParameters (pE1On->load() >= 0.5f, pE1Volume->load(), pE1Pan->load(), pE1Width->load(), true);
     eventsStrip.setParameters (true, pEvVolume->load(), 0.0f, 1.0f, true);
     masterStrip.setParameters (true, pGain->load(), 0.0f, 1.0f, true);
+    ssStrip.setParameters (pSsOn->load() >= 0.5f, pSsVolume->load(), pSsPan->load(), pSsWidth->load(), true);
 
     // Modulation and filter start from the saved settings as well.
     sampleRateF = sr;
@@ -462,10 +563,49 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     e1Filter.snap();
     e1Spectral.snap();
     evSpectral.snap();
+    ssSpectral.snap();
+    ssFilter.snap();
     e1ModGainPrev = e1ModGain;
     e1ModPanPrev = e1ModPan;
     evModGainPrev = evModGain;
+    ssModGainPrev = ssModGain;
     setLatencySamples (masterLimiter.latencySamples());
+}
+
+monolith::sample::SampleParams MonolithProcessor::readSample() const noexcept
+{
+    auto v = [this] (int f) { return pSs[(size_t) f]->load(); };
+    monolith::sample::SampleParams p;
+    p.interpolation = static_cast<monolith::sample::Interpolation> (juce::jlimit (0, 2, (int) v (SsInterp)));
+    p.attack = v (SsAttack);
+    p.decay = std::max (0.001f, v (SsDecay));
+    p.sustain = v (SsSustain);
+    p.release = std::max (0.002f, v (SsRelease));
+    p.velocity = v (SsVelocity);
+    p.transpose = v (SsTranspose);
+    p.fine = v (SsFine);
+    p.startOffset = v (SsStart);
+    return p;
+}
+
+juce::ValueTree MonolithProcessor::sampleZones()
+{
+    return apvts.state.getOrCreateChildWithName ("SAMPLE_SYNTH", nullptr);
+}
+
+void MonolithProcessor::rebuildSampleSynth()
+{
+    sampleLibrary.requestBuild (sampleZones());
+}
+
+void MonolithProcessor::applySampleFixes()
+{
+    const auto fixes = sampleLibrary.takeFixes();
+    if (! fixes.empty())
+    {
+        auto zones = sampleZones();
+        SampleLibrary::applyFixes (zones, fixes);
+    }
 }
 
 monolith::analog::AnalogParams MonolithProcessor::readAnalog() const noexcept
@@ -553,7 +693,10 @@ int MonolithProcessor::mpeBendRange() const noexcept
 // Engine One keeps those notes apart by "group" = member channel.
 void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
 {
-    const bool eventMode = getPlayMode() == PlayMode::SoundEvents;
+    const auto playMode = getPlayMode();
+    const bool eventMode = playMode == PlayMode::SoundEvents;
+    const bool toEngineOne = playMode == PlayMode::Matter || playMode == PlayMode::EngineOneAndSample;
+    const bool toSampler = playMode == PlayMode::SampleSynth || playMode == PlayMode::EngineOneAndSample;
     const int mpeRange = mpeBendRange();
     const int channel = m.getChannel();
     const bool member = mpeRange > 0 && channel >= 2;
@@ -568,9 +711,11 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         modEnv.gate (true);
 
         // Sound Events: every note starts a new variation; C3 (60) = original pitch.
+        if (toSampler)
+            sampler.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
         if (eventMode)
             events.trigger (static_cast<float> (m.getNoteNumber() - 60), m.getFloatVelocity());
-        else
+        else if (toEngineOne)
             switch (getSource())
             {
                 case Source::Matter:     engine.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group); break;
@@ -586,6 +731,7 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
     {
         engine.noteOff (m.getNoteNumber(), group);   // events are one-shots: note-off is ignored
         analog.noteOff (m.getNoteNumber(), group);
+        sampler.noteOff (m.getNoteNumber(), group);
         heldNotes = juce::jmax (0, heldNotes - 1);
         if (heldNotes == 0)
             modEnv.gate (false);
@@ -597,11 +743,13 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         {
             engine.setGroupBend (channel, v * (float) mpeRange);
             analog.setGroupBend (channel, v * (float) mpeRange);
+            sampler.setGroupBend (channel, v * (float) mpeRange);
         }
         else
         {
             engine.setPitchBend (v * kPitchBendRange);
             analog.setPitchBend (v * kPitchBendRange);
+            sampler.setPitchBend (v * kPitchBendRange);
         }
     }
     else if (m.isChannelPressure())
@@ -624,11 +772,13 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
     {
         engine.setSustain (true);
         analog.setSustain (true);
+        sampler.setSustain (true);
     }
     else if (m.isSustainPedalOff())
     {
         engine.setSustain (false);
         analog.setSustain (false);
+        sampler.setSustain (false);
     }
     else if (m.isController() && m.getControllerNumber() == 1)
         modWheel = (float) m.getControllerValue() / 127.0f;
@@ -640,6 +790,7 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
     {
         engine.allNotesOff();
         analog.allNotesOff();
+        sampler.allNotesOff();
         events.stopAll();
         heldNotes = 0;
         modEnv.gate (false);
@@ -717,6 +868,29 @@ void MonolithProcessor::controlTick() noexcept
                             pE1Resonance->load() + matrix.offset (ModDest::E1Resonance),
                             pE1Drive->load() + matrix.offset (ModDest::E1Drive));
 
+    // Sample Synth
+    {
+        auto sp = readSample();
+        sp.modPitchSemis = matrix.offset (ModDest::SsPitch);
+        sp.modStart = matrix.offset (ModDest::SsStart);
+        sampler.setParams (sp);
+        auto v = [this] (int f) { return pSs[(size_t) f]->load(); };
+        const float ssKeySemis = v (SsKeyTrack) * (float) (lastNote - 60);
+        ssFilter.setParameters (static_cast<FilterType> (juce::jlimit (0, (int) FilterType::Count - 1, (int) v (SsFilterType))),
+                                v (SsCutoff) * std::exp2 ((ssKeySemis + matrix.offset (ModDest::SsCutoff)) / 12.0f),
+                                v (SsResonance), v (SsFilterDrive));
+        monolith::SampleFxParams fx;
+        fx.type = static_cast<monolith::DistortionType> (juce::jlimit (0, (int) monolith::DistortionType::Count - 1, (int) v (SsFxType)));
+        fx.drive = v (SsFxDrive);
+        fx.mix = v (SsFxMix);
+        fx.bits = v (SsBits);
+        fx.rateHz = v (SsRate) >= 1.0f ? v (SsRate) : 0.0f;
+        ssFx.setParameters (fx);
+        ssSpectral.setParameters (readSpectral (ssSpecP, 0.0f, 0.0f));
+        ssModGainPrev = ssModGain;
+        ssModGain = dbToGain (juce::jlimit (-80.0f, 12.0f, matrix.offset (ModDest::SsVolume)));
+    }
+
     // Spectral modules
     e1Spectral.setParameters (readSpectral (e1SpecP, matrix.offset (ModDest::E1SpecShift), matrix.offset (ModDest::E1SpecBlur)));
     evSpectral.setParameters (readSpectral (evSpecP, matrix.offset (ModDest::EventsSpecShift), matrix.offset (ModDest::EventsSpecBlur)));
@@ -761,6 +935,31 @@ void MonolithProcessor::renderRange (int start, int end) noexcept
         analog.process ({ e1L, e1R, n });
         bodyLink.dropOrphans();
         events.process ({ evL, evR, n });
+
+        // Sample Synth: playback -> character FX -> filter -> spectral -> channel.
+        sampleScratch.clear (0, n);
+        float* ssL = sampleScratch.getWritePointer (0);
+        float* ssR = sampleScratch.getWritePointer (1);
+        sampler.process ({ ssL, ssR, n });
+        ssFx.process (ssL, ssR, n);
+        ssFilter.process (ssL, ssR, n);
+        ssSpectral.process (ssL, ssR, n);
+        ssStrip.process (ssL, ssR, n);
+        for (int i = 0; i < n; ++i)
+        {
+            const float t = (float) (controlIndex + i + 1) / (float) kControlBlock;
+            const float g = ssModGainPrev + (ssModGain - ssModGainPrev) * t;
+            ssL[i] *= g;
+            ssR[i] *= g;
+            ssSumSq += 0.5 * ((double) ssL[i] * ssL[i] + (double) ssR[i] * ssR[i]);
+        }
+        float* ssDestL = sampleSeparate ? ssOutL : mainL;
+        float* ssDestR = sampleSeparate ? ssOutR : mainR;
+        for (int i = 0; i < n; ++i)
+        {
+            ssDestL[pos + i] += ssL[i];
+            ssDestR[pos + i] += ssR[i];
+        }
 
         e1Filter.process (e1L, e1R, n);
         e1Spectral.process (e1L, e1R, n);
@@ -832,6 +1031,29 @@ void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         e1OutR = e1Bus.getWritePointer (1);
     }
 
+    // Sample Synth to its own output, like Engine One.
+    const bool ssBusActive = getBusCount (false) > SampleSynthBus
+                          && getBus (false, SampleSynthBus)->isEnabled()
+                          && getBusBuffer (buffer, false, SampleSynthBus).getNumChannels() >= 2;
+    sampleSeparate = ssBusActive && pSsOutput->load() >= 0.5f;
+    if (sampleSeparate)
+    {
+        auto ssBus = getBusBuffer (buffer, false, SampleSynthBus);
+        ssOutL = ssBus.getWritePointer (0);
+        ssOutR = ssBus.getWritePointer (1);
+    }
+    ssStrip.setParameters (pSsOn->load() >= 0.5f, pSsVolume->load(), pSsPan->load(), pSsWidth->load());
+
+    // Browser audition (a separate little sampler on the main output).
+    if (const int req = sampleLibrary.auditionRequest.exchange (0); req == 1)
+    {
+        auditionSampler.allNotesOff();
+        auditionSampler.process ({ nullptr, nullptr, 0 });   // picks up the new file
+        auditionSampler.noteOn (60, 1.0f);
+    }
+    else if (req == 2)
+        auditionSampler.allNotesOff();
+
     if (auto* head = getPlayHead())
         if (auto position = head->getPosition())
             if (auto bpm = position->getBpm())
@@ -843,7 +1065,7 @@ void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     eventsStrip.setParameters (true, pEvVolume->load(), 0.0f, 1.0f);
     masterStrip.setParameters (true, pGain->load(), 0.0f, 1.0f);
 
-    e1SumSq = evSumSq = 0.0;
+    e1SumSq = evSumSq = ssSumSq = 0.0;
 
     // Sample-accurate MIDI: render up to each event, then apply it.
     int pos = 0;
@@ -855,6 +1077,7 @@ void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         pos = eventPos;
     }
     renderRange (pos, numSamples);
+    auditionSampler.process ({ mainL, mainR, numSamples });
 
     // Master: volume, look-ahead limiter (-1 dBFS), then the safety clip as a last resort (never reached).
     masterStrip.process (mainL, mainR, numSamples);
@@ -869,15 +1092,22 @@ void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         monolith::safetyClip (e1OutL, numSamples);
         monolith::safetyClip (e1OutR, numSamples);
     }
+    if (sampleSeparate)
+    {
+        ssLimiter.process (ssOutL, ssOutR, numSamples);
+        monolith::safetyClip (ssOutL, numSamples);
+        monolith::safetyClip (ssOutR, numSamples);
+    }
 
     const float rmsL = mainBus.getRMSLevel (0, 0, numSamples);
     const float rmsR = mainBus.getRMSLevel (1, 0, numSamples);
     outputRms.store (std::sqrt (0.5f * (rmsL * rmsL + rmsR * rmsR)));
-    activeVoices.store (engine.activeVoiceCount() + analog.activeVoiceCount() + events.activeEventCount());
+    activeVoices.store (engine.activeVoiceCount() + analog.activeVoiceCount() + sampler.activeVoiceCount() + events.activeEventCount());
     if (numSamples > 0)
     {
         engineOneRms.store ((float) std::sqrt (e1SumSq / numSamples));
         eventsRms.store ((float) std::sqrt (evSumSq / numSamples));
+        sampleRms.store ((float) std::sqrt (ssSumSq / numSamples));
     }
     lfo1Out.store (lfo1.value());
     lfo2Out.store (lfo2.value());
@@ -904,8 +1134,11 @@ juce::AudioProcessorEditor* MonolithProcessor::createEditor()
 
 void MonolithProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
+    // Paths or hashes the sample loader found since the last save go into the zones first.
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        applySampleFixes();
     auto state = apvts.copyState();
-    state.setProperty ("schemaVersion", 4, nullptr);   // 2: mixer, multi-out; 3: E1 filter, modulation; 4: spectral modules
+    state.setProperty ("schemaVersion", 5, nullptr);   // 2: mixer, multi-out; 3: E1 filter, modulation; 4: spectral; 5: Sample Synth
     state.setProperty ("program", currentProgram.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
@@ -918,6 +1151,7 @@ void MonolithProcessor::setStateInformation (const void* data, int sizeInBytes)
         {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             currentProgram.store (juce::jlimit (0, getNumPrograms() - 1, (int) apvts.state.getProperty ("program", 0)));
+            rebuildSampleSynth();   // loads the project's samples in the background (by path, else by hash)
         }
 }
 

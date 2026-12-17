@@ -60,6 +60,25 @@ std::vector<EditPanel::Section> engineOneSections()
     };
 }
 
+juce::StringArray ssIds (std::initializer_list<const char*> fields)
+{
+    StringArray ids;
+    for (const char* f : fields)
+        ids.add (MonolithProcessor::ssId (f));
+    return ids;
+}
+
+std::vector<EditPanel::Section> sampleSections()
+{
+    return {
+        { "PLAY",      ssIds ({ "interpolation", "attack", "decay", "sustain", "release", "velocity", "transpose", "fine", "start" }) },
+        { "FILTER/FX", ssIds ({ "filter.type", "filter.cutoff", "filter.resonance", "filter.drive", "filter.keytrack",
+                                "fx.type", "fx.drive", "fx.mix", "fx.bits", "fx.rate" }) },
+        { "SPECTRAL",  spectralIds (IDs::ssSpec) },
+        { "CHANNEL",   { IDs::ssOn, IDs::ssVolume, IDs::ssPan, IDs::ssWidth, IDs::ssOutput } },
+    };
+}
+
 std::vector<EditPanel::Section> eventsSections()
 {
     return {
@@ -333,6 +352,14 @@ MixerPage::MixerPage (MonolithProcessor& p) : processor (p)
     e1Pan       = std::make_unique<LabeledKnob>   (s, IDs::e1Pan,    "Pan");
     e1Width     = std::make_unique<LabeledKnob>   (s, IDs::e1Width,  "Width");
     e1Output    = std::make_unique<LabeledChoice> (s, IDs::e1Output, "Output");
+    ssOn        = std::make_unique<ParamToggle>   (s, IDs::ssOn,     "On");
+    ssFader     = std::make_unique<LabeledFader>  (s, IDs::ssVolume, "Volume");
+    ssPan       = std::make_unique<LabeledKnob>   (s, IDs::ssPan,    "Pan");
+    ssWidth     = std::make_unique<LabeledKnob>   (s, IDs::ssWidth,  "Width");
+    ssOutput    = std::make_unique<LabeledChoice> (s, IDs::ssOutput, "Output");
+    for (Component* c : { (Component*) ssOn.get(), (Component*) ssFader.get(), (Component*) ssPan.get(),
+                          (Component*) ssWidth.get(), (Component*) ssOutput.get(), (Component*) &ssMeter })
+        addAndMakeVisible (c);
     evFader     = std::make_unique<LabeledFader>  (s, IDs::evVolume, "Volume");
     masterFader = std::make_unique<LabeledFader>  (s, IDs::gain,     "Volume");
 
@@ -355,6 +382,16 @@ void MixerPage::resized()
         e1Width->setBounds (x + 96, 160, 70, 96);
         e1Output->setBounds (x + 10, 266, 150, 48);
     }
+    // SAMPLE SYNTH strip
+    {
+        const int x = kStripX[1];
+        ssOn->setBounds (x + 14, 28, 142, 26);
+        ssFader->setBounds (x + 6, 62, 66, 194);
+        ssMeter.setBounds (x + 76, 82, 14, 152);
+        ssPan->setBounds (x + 96, 60, 70, 96);
+        ssWidth->setBounds (x + 96, 160, 70, 96);
+        ssOutput->setBounds (x + 10, 266, 150, 48);
+    }
     // SOUND EVENTS strip
     {
         const int x = kStripX[3];
@@ -375,7 +412,7 @@ void MixerPage::paint (Graphics& g)
     for (int i = 0; i < 5; ++i)
     {
         const auto strip = Rectangle<float> ((float) kStripX[i], 0.0f, (float) kStripW, 326.0f);
-        const bool built = i == 0 || i >= 3;
+        const bool built = i != 2;
 
         g.setColour (Colours::black.withAlpha (built ? 0.25f : 0.12f));
         g.fillRoundedRectangle (strip, 6.0f);
@@ -390,9 +427,7 @@ void MixerPage::paint (Graphics& g)
         {
             g.setFont (uiFont (12.0f));
             g.setColour (Palette::aluminium.withAlpha (0.55f));
-            const String msg = i == 1
-                ? String (CharPointer_UTF8 ("Dolazi u Fazama 4\xe2\x80\x93" "5.\n\nIzlaz ve\xc4\x87 postoji\nu DAW-u."))
-                : String (CharPointer_UTF8 ("Dolazi u Fazi 6.\n\nIzlaz ve\xc4\x87 postoji\nu DAW-u."));
+            const String msg (CharPointer_UTF8 ("Dolazi u Fazi 6.\n\nIzlaz ve\xc4\x87 postoji\nu DAW-u."));
             g.drawFittedText (msg, strip.reduced (10.0f, 44.0f).toNearestInt(), Justification::centredTop, 5);
         }
     }
@@ -406,6 +441,7 @@ void MixerPage::paint (Graphics& g)
 void MixerPage::updateMeters (float dt)
 {
     e1Meter.setLevel (processor.engineOneRms.load(), dt);
+    ssMeter.setLevel (processor.sampleRms.load(), dt);
     evMeter.setLevel (processor.eventsRms.load(), dt);
     masterMeter.setLevel (processor.outputRms.load(), dt);
 }
@@ -556,7 +592,8 @@ void EditPanel::showSection (int index)
             continue;
         String name = param->getName (40);
         // Shorter captions inside a section: the engine name is already in the title.
-        for (const char* prefix : { "Engine One Spectral ", "Events Spectral ", "Engine One ", "Event ", "Sound Events ", "Analog " })
+        for (const char* prefix : { "Engine One Spectral ", "Events Spectral ", "Sample Synth Spectral ", "Engine One ", "Event ",
+                                    "Sound Events ", "Analog ", "Sample Synth ", "Sample " })
             if (name.startsWith (prefix) && name.length() > (int) strlen (prefix))
             {
                 name = name.substring ((int) strlen (prefix));
@@ -681,6 +718,7 @@ void PresetBar::refreshList()
     addGroup ("USER  -  PATCH", false, PresetScope::Patch);
     addGroup ("USER  -  ENGINE ONE", false, PresetScope::EngineOne);
     addGroup ("USER  -  SOUND EVENTS", false, PresetScope::Events);
+    addGroup ("USER  -  SAMPLE SYNTH", false, PresetScope::SampleSynth);
     box.addSeparator();
     box.addItem (CharPointer_UTF8 ("Open preset folder\xe2\x80\xa6"), kOpenFolderId);
     box.addItem ("Refresh list", kRefreshId);
@@ -714,18 +752,18 @@ void PresetBar::step (int delta)
 
 void PresetBar::openSaveDialog()
 {
-    auto* w = new AlertWindow ("SAVE PRESET", "Patch saves everything; Engine One and Sound Events save only that engine.",
+    auto* w = new AlertWindow ("SAVE PRESET", "Patch saves everything; Engine One, Sound Events and Sample Synth save only that engine.",
                                MessageBoxIconType::NoIcon, this);
     w->addTextEditor ("name", manager.currentName(), "Name");
     w->addTextEditor ("category", "User", "Category");
-    w->addComboBox ("scope", { "Patch", "Engine One", "Sound Events" }, "Save");
+    w->addComboBox ("scope", { "Patch", "Engine One", "Sound Events", "Sample Synth" }, "Save");
     w->addButton ("SAVE", 1, KeyPress (KeyPress::returnKey));
     w->addButton ("CANCEL", 0, KeyPress (KeyPress::escapeKey));
     w->enterModalState (true, ModalCallbackFunction::create ([safe = SafePointer<PresetBar> (this), w] (int result)
     {
         if (result != 1 || safe == nullptr)
             return;
-        const auto scope = static_cast<PresetScope> (jlimit (0, 2, w->getComboBoxComponent ("scope")->getSelectedItemIndex()));
+        const auto scope = static_cast<PresetScope> (jlimit (0, 3, w->getComboBoxComponent ("scope")->getSelectedItemIndex()));
         safe->doSave (w->getTextEditorContents ("name"), w->getTextEditorContents ("category"), scope, false);
     }), true);
 }
@@ -794,9 +832,8 @@ const char* tabPhase (Page p)
 {
     switch (p)
     {
-        case Page::SampleSynth: return "F4-5";
         case Page::SuperSaw:    return "F6";
-        case Page::EngineOne: case Page::Mixer: case Page::Mod: case Page::Events: case Page::Count:
+        case Page::EngineOne: case Page::SampleSynth: case Page::Mixer: case Page::Mod: case Page::Events: case Page::Count:
         default:                return "";
     }
 }
@@ -839,7 +876,9 @@ Faceplate::Faceplate (MonolithProcessor& p) : processor (p), presetBar (p.preset
     eventsPage    = std::make_unique<EventsPage>    (p, [this] { openEdit (Page::Events); });
     mixerPage     = std::make_unique<MixerPage>     (p);
     modPage       = std::make_unique<ModPage>       (p);
+    samplePage    = std::make_unique<SampleSynthPage> (p, [this] { openEdit (Page::SampleSynth); });
     addChildComponent (*modPage);
+    addChildComponent (*samplePage);
     addChildComponent (*engineOnePage);
     addChildComponent (*eventsPage);
     addChildComponent (*mixerPage);
@@ -860,15 +899,17 @@ void Faceplate::setPage (Page p)
     eventsPage->setVisible (p == Page::Events);
     mixerPage->setVisible (p == Page::Mixer);
     modPage->setVisible (p == Page::Mod);
+    samplePage->setVisible (p == Page::SampleSynth);
     repaint();
 }
 
 void Faceplate::openEdit (Page p, int section)
 {
-    const bool events = p == Page::Events;
+    const bool events = p == Page::Events, sampler = p == Page::SampleSynth;
     editPanel = std::make_unique<EditPanel> (processor.apvts,
-                                             events ? String (CharPointer_UTF8 ("SOUND EVENTS  \xc2\xb7  EDIT")) : String (CharPointer_UTF8 ("ENGINE ONE  \xc2\xb7  EDIT")),
-                                             events ? eventsSections() : engineOneSections(),
+                                             sampler ? String (CharPointer_UTF8 ("SAMPLE SYNTH  \xc2\xb7  EDIT"))
+                                                     : events ? String (CharPointer_UTF8 ("SOUND EVENTS  \xc2\xb7  EDIT")) : String (CharPointer_UTF8 ("ENGINE ONE  \xc2\xb7  EDIT")),
+                                             sampler ? sampleSections() : events ? eventsSections() : engineOneSections(),
                                              [this] { MessageManager::callAsync ([safe = SafePointer<Faceplate> (this)] { if (safe) safe->closeEdit(); }); });
     addAndMakeVisible (*editPanel);
     editPanel->setBounds (getLocalBounds());
@@ -922,6 +963,7 @@ void Faceplate::resized()
     eventsPage->setBounds (pageArea);
     mixerPage->setBounds (pageArea);
     modPage->setBounds (pageArea);
+    samplePage->setBounds (pageArea);
     if (editPanel != nullptr)
         editPanel->setBounds (getLocalBounds());
 }
@@ -963,7 +1005,8 @@ void Faceplate::paint (Graphics& g)
         case Page::Events:    subtitle = CharPointer_UTF8 ("SOUND EVENTS  \xc2\xb7  IMPACT  \xc2\xb7  BOOM  \xc2\xb7  RISER"); break;
         case Page::Mixer:     subtitle = CharPointer_UTF8 ("MIXER  \xc2\xb7  ENGINE CHANNELS AND OUTPUTS"); break;
         case Page::Mod:       subtitle = CharPointer_UTF8 ("MOD  \xc2\xb7  LFO  \xc2\xb7  ENVELOPE  \xc2\xb7  MATRIX"); break;
-        case Page::SampleSynth: case Page::SuperSaw: case Page::Count: default: break;
+        case Page::SampleSynth: subtitle = CharPointer_UTF8 ("SAMPLE SYNTH  \xc2\xb7  ZONES  \xc2\xb7  PLAYBACK"); break;
+        case Page::SuperSaw: case Page::Count: default: break;
     }
     g.setColour (Palette::aluminium);
     g.setFont (uiFont (13.0f));
@@ -985,7 +1028,7 @@ void Faceplate::paint (Graphics& g)
     // Footer: version left, signature bottom right ("fifty" + bold "ONE" + superscript three).
     g.setColour (Palette::aluminium.withAlpha (0.6f));
     g.setFont (uiFont (11.0f));
-    g.drawText ("v0.9", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
+    g.drawText ("v0.10", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
     g.setFont (uiFont (11.5f, true));
     g.setColour (Palette::cashmere.withAlpha (0.8f));
     g.drawText ("PRESET", Rectangle<float> (236, 549, 60, 20), Justification::centredRight);

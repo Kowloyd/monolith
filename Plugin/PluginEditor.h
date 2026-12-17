@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "SampleSynthPage.h"
 #include "Widgets.h"
 
 #include <array>
@@ -89,11 +90,11 @@ public:
 
 private:
     MonolithProcessor& processor;
-    std::unique_ptr<ParamToggle> e1On;
-    std::unique_ptr<LabeledFader> e1Fader, evFader, masterFader;
-    std::unique_ptr<LabeledKnob> e1Pan, e1Width;
-    std::unique_ptr<LabeledChoice> e1Output;
-    LevelBar e1Meter, evMeter, masterMeter;
+    std::unique_ptr<ParamToggle> e1On, ssOn;
+    std::unique_ptr<LabeledFader> e1Fader, ssFader, evFader, masterFader;
+    std::unique_ptr<LabeledKnob> e1Pan, e1Width, ssPan, ssWidth;
+    std::unique_ptr<LabeledChoice> e1Output, ssOutput;
+    LevelBar e1Meter, ssMeter, evMeter, masterMeter;
 };
 
 // ---------------------------------------------------------------------------
@@ -163,6 +164,7 @@ public:
     void openEdit (Page p, int section = 0);
     void closeEdit();
     void showEngineOneView (bool analogView);
+    SampleSynthPage& getSamplePage() { return *samplePage; }
     void updateIndicators (float dt);
 
     static constexpr int kWidth = 1000, kHeight = 600;
@@ -186,6 +188,7 @@ private:
     std::unique_ptr<EventsPage> eventsPage;
     std::unique_ptr<MixerPage> mixerPage;
     std::unique_ptr<ModPage> modPage;
+    std::unique_ptr<SampleSynthPage> samplePage;
     std::unique_ptr<EditPanel> editPanel;
     PresetBar presetBar;
 };
@@ -203,6 +206,7 @@ public:
     void showPage (Page p)  { faceplate.setPage (p); }
     void openEdit (Page p, int section = 0) { faceplate.openEdit (p, section); }
     void showEngineOneView (bool analogView) { faceplate.showEngineOneView (analogView); }
+    SampleSynthPage& samplePage() { return faceplate.getSamplePage(); }
 
 private:
     void timerCallback() override { updateIndicators(); }

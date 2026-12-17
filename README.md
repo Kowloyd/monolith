@@ -1,14 +1,14 @@
 # MONOLITH
 
 Hibridna radna stanica za filmski sound design, za ličnu upotrebu.
-Verzija 0.9: **Engine One** (MATTER, fizička simulacija materijala), **Sound Events** (IMPACT, BOOM / SUB DROP, RISER),
+Verzija 0.10: **Engine One** (MATTER, fizička simulacija materijala), **Sound Events** (IMPACT, BOOM / SUB DROP, RISER),
 mikser sa volumenom po engine-u, posebni izlazi po engine-u (multi-out), master limiter i novi okvir GUI-ja:
 kartice za sve engine-e, stranica MIXER i EDIT prozor za detaljno podešavanje. Novo u 0.5: **filter za Engine One**
 (Low/High Pass 12 i 24 dB, Band Pass, Notch, Ladder 24 sa samooscilacijom, Drive, Key Track) i stranica **MOD**:
 dva LFO-a (7 oblika, slobodni ili vezani za tempo), modulacioni envelope (ADSR) i matrica sa 8 slotova.
 Novo u 0.6: **spektralni modul u svakom engine-u** (Engine One i Sound Events posebno, prekidač SPECTRAL na stranici
 engine-a, sve kontrole u EDIT → SPECTRAL) i EDIT prozor podijeljen u sekcije.
-Novo u 0.7: **preseti** (traka PRESET na dnu panela). Novo u 0.8: **MPE** (izbornik pored lampice ACTIVE). Novo u 0.9: **analogna sekcija Engine One** (Faza 3).
+Novo u 0.7: **preseti** (traka PRESET na dnu panela). Novo u 0.8: **MPE** (izbornik pored lampice ACTIVE). Novo u 0.9: **analogna sekcija Engine One** (Faza 3). Novo u 0.10: **Sample Synth**, dio 1 (Faza 4).
 Kartice SAMPLE SYNTH i SUPERSAW su zatamnjene dok se ti engine-i ne izgrade (faze su upisane na kartici).
 
 Jedan kod za sve platforme:
@@ -219,6 +219,37 @@ MPE radi i za analogne glasove (bend po noti; pritisak otvara filter te note do 
 U matrici su novi ciljevi: E1 Analog Cutoff, E1 Analog PW, E1 Osc 2 Pitch.
 Novi fabrički preseti: Analog Brass, Sync Lead, Poly-Mod Bell, Bowed Steel, Glass Bow Pad,
 Prophet Over Bell, Analog Bass (Engine One).
+
+## SAMPLE SYNTH (Faza 4: zone i reprodukcija)
+
+Tvoji snimci kao materijal: kartica **SAMPLE SYNTH**.
+
+- **Browser** (lijevo): folderi biblioteke (podrazumijevano `Documents/MONOLITH/Samples`, dugme FOLDER + dodaje
+  još), pretraga po imenu ili tagu, TAGS, PLAY / STOP za preslušavanje, LOAD (zamijeni) i ADD ZONE (dodaj).
+  Fajlove možeš i prevući na stranicu: jedan fajl pokrije cijelu klavijaturu, više fajlova ide na tipke od C1 naviše.
+- **Formati**: WAV, AIFF, FLAC (i Ogg); 16 / 24-bit i 32-bit float; mono i stereo.
+- **PLAY**: waveform sa markerima START (S), END (E) i LOOP (L, L) koje vučeš mišem; zona: KEY LO/HI, ROOT, VEL LO/HI,
+  ROUND R. (zone iste grupe se smjenjuju), TUNE, GAIN, X-FADE petlje; LOOP Off / Forward / Ping-Pong / Until Release;
+  NORMALISE (vrh na −0,3 dBFS, bez diranja fajla), TRIM (start/end na −60 dBFS), REMOVE.
+- **Reprodukcija**: interpolacija Linear / Cubic / Sinc (16 tačaka; pri dizanju tona sama spušta cutoff, pa nema
+  aliasa); ADSR, velocity, transpose, fine, start offset; MPE bend po noti; 32 glasa.
+- **FILTER / FX**: filter (LP/HP 12 i 24, BP, notch, ladder) sa drive-om i key tracking-om; distorzija
+  Soft / Hard / Fold / Tube sa mix-om; smanjenje bita; smanjenje sample rate-a.
+- **SPECTRAL**: sopstveni spektralni modul sa ON/OFF, kao i ostali engine-i.
+- **MIDI TO**: nove opcije *Sample Synth* i *Engine One + Sample Synth*. U mikseru Sample Synth ima svoj kanal i
+  poseban izlaz "Sample Synth Out".
+
+**Kako se čuvaju uzorci:** u projektu i u presetu stoji putanja + otisak sadržaja (hash) + trajanje, nikad sam zvuk.
+Ako fajl premjestiš ili preimenuješ, MONOLITH ga nalazi po otisku u folderima biblioteke (i u starom folderu) i
+zapamti novu putanju. Fajl koji nema nigdje prijavljuje se na waveform-u; ostale zone sviraju dalje.
+Preset opseg **Sample Synth** čuva samo Sample Synth; **Patch** čuva i njega. Fabrički preseti nemaju uzorke, pa
+ne diraju one koje si učitao.
+
+Provjereno testovima: na root noti reprodukcija je bit-identična izvoru (i kroz cijeli plugin, uz kašnjenje
+limitera, razlika ispod 1e-5); visina tačna na 0,5 centi i između 44,1 i 48 kHz; učitavanje fajla od 60 s ne
+usporava audio (najsporiji blok 0,3 ms od 10,7 ms budžeta); fajl se nalazi po putanji ili po otisku.
+
+GRANULAR i TRANSFORM (stretch, pitch, formant, scan, scrub, fold, morph) dolaze u Fazi 5.
 
 ## MPE
 

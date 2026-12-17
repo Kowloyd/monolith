@@ -36,6 +36,7 @@ enum class ModDest : int
     E1SpecShift, E1SpecBlur,                // spectral modules
     EventsSpecShift, EventsSpecBlur,
     E1AnCutoff, E1AnPw, E1AnOsc2Pitch,      // Engine One analog section
+    SsCutoff, SsPitch, SsStart, SsVolume,   // Sample Synth
     Count
 };
 
@@ -83,6 +84,10 @@ inline const char* modDestName (ModDest d) noexcept
         case ModDest::E1AnCutoff:   return "E1 Analog Cutoff";
         case ModDest::E1AnPw:       return "E1 Analog PW";
         case ModDest::E1AnOsc2Pitch: return "E1 Osc 2 Pitch";
+        case ModDest::SsCutoff:     return "Sample Cutoff";
+        case ModDest::SsPitch:      return "Sample Pitch";
+        case ModDest::SsStart:      return "Sample Start";
+        case ModDest::SsVolume:     return "Sample Volume";
         case ModDest::Count:        break;
     }
     return "";
@@ -96,7 +101,11 @@ inline float modDestRange (ModDest d) noexcept
     {
         case ModDest::E1Cutoff:
         case ModDest::E1AnCutoff:   return 60.0f;   // +-5 octaves
-        case ModDest::E1AnOsc2Pitch: return 24.0f;  // semitones
+        case ModDest::E1AnOsc2Pitch:
+        case ModDest::SsPitch:      return 24.0f;  // semitones
+        case ModDest::SsCutoff:     return 60.0f;  // +-5 octaves
+        case ModDest::SsVolume:     return 24.0f;  // dB
+        case ModDest::SsStart:      return 1.0f;   // whole sample
         case ModDest::E1AnPw:       return 0.45f;   // pulse width
         case ModDest::E1Size:       return 24.0f;   // +-2 octaves of pitch
         case ModDest::E1SpecShift:
@@ -215,6 +224,7 @@ public:
         {
             case Stage::Idle: level = 0.0f; break;
             case Stage::Attack:
+                if (attackS <= 0.0f) { level = 1.0f; stage = Stage::Decay; break; }   // instant (sample playback)
                 level += dt / std::max (attackS, 0.0005f);
                 if (level >= 1.0f) { level = 1.0f; stage = Stage::Decay; }
                 break;
