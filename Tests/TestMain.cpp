@@ -1812,6 +1812,97 @@ static void testSampleFx()
     CHECK (bounded, "every distortion type at full drive stays finite and bounded");
 }
 
+// ---------------------------------------------------------------------------
+// Sample Synth, granular (Phase 5)
+// ---------------------------------------------------------------------------
+
+static std::shared_ptr<ss::SampleData> twoToneSample()
+{
+    // First second 440 Hz, second second 880 Hz.
+    std::vector<float> x (96000);
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = 0.5f * (float) std::sin (2.0 * M_PI * (i < 48000 ? 440.0 : 880.0) * (double) i / 48000.0);
+    return makeSample (x, {}, 48000.0);
+}
+
+static std::vector<float> runGranular (ss::GranularParams g, int note, int len, uint64_t seedSalt = 0)
+{
+    ss::SampleEngine e;
+    e.prepare (48000.0f);
+    auto p = exactParams (ss::Interpolation::Cubic);
+    p.mode = ss::PlayMode::Granular;
+    p.granular = g;
+    e.setParams (p);
+    e.submit (oneZone (twoToneSample()));
+    for (uint64_t k = 0; k < seedSalt; ++k) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (60, 1.0f); e.allNotesOff(); }
+    return runSample (e, len, [&] (int pos) { if (pos == 0) { e.process ({ nullptr, nullptr, 0 }); e.noteOn (note, 1.0f); } }).first;
+}
+
+static double toneRatioDb (const std::vector<float>& x, size_t start, size_t len, double fa, double fb)
+{
+    return 10.0 * std::log10 (goertzelPower (x, start, len, fa, 48000.0) / std::max (1.0e-30, goertzelPower (x, start, len, fb, 48000.0)));
+}
+
+static void testGranularPositionAndPitch()
+{
+    ss::GranularParams g;
+    g.spray = 0.02f; g.sizeMs = 60.0f; g.density = 40.0f; g.panSpread = 0.0f;
+    g.position = 0.25f;
+    const auto early = runGranular (g, 60, 48000);
+    g.position = 0.75f;
+    const auto late = runGranular (g, 60, 48000);
+    g.position = 0.25f;
+    const auto up = runGranular (g, 72, 48000);
+    CHECK (toneRatioDb (early, 8000, 32768, 440.0, 880.0) > 20.0, "position 25 %% plays the 440 Hz part (%.1f dB)", toneRatioDb (early, 8000, 32768, 440.0, 880.0));
+    CHECK (toneRatioDb (late, 8000, 32768, 880.0, 440.0) > 20.0, "position 75 %% plays the 880 Hz part (%.1f dB)", toneRatioDb (late, 8000, 32768, 880.0, 440.0));
+    CHECK (toneRatioDb (up, 8000, 32768, 880.0, 440.0) > 20.0, "+12 st grains of the 440 Hz part sound at 880 Hz (%.1f dB)", toneRatioDb (up, 8000, 32768, 880.0, 440.0));
+    const double level = 20.0 * std::log10 (rms (early, 8000, 32768) / (0.5 / std::sqrt (2.0)));
+    CHECK (std::fabs (level) < 6.0, "the cloud stays near the source level (%.1f dB)", level);
+}
+
+static void testGranularScan()
+{
+    ss::GranularParams g;
+    g.spray = 0.0f; g.sizeMs = 50.0f; g.density = 50.0f; g.panSpread = 0.0f;
+    g.position = 0.05f;
+    g.scan = 1.0f;   // real time: after ~1 s the position reaches the 880 Hz half
+    const auto x = runGranular (g, 60, 72000);
+    CHECK (toneRatioDb (x, 2000, 16384, 440.0, 880.0) > 15.0 && toneRatioDb (x, 52000, 16384, 880.0, 440.0) > 15.0,
+           "scan carries the position through the recording (%.1f / %.1f dB)",
+           toneRatioDb (x, 2000, 16384, 440.0, 880.0), toneRatioDb (x, 52000, 16384, 880.0, 440.0));
+}
+
+static void testGranularStress()
+{
+    Pcg32 rng (12);
+    bool finite = true;
+    float peak = 0.0f;
+    gAudioAllocations = 0;
+    for (int set = 0; set < 20; ++set)
+    {
+        ss::GranularParams g;
+        g.position = rng.nextFloat(); g.scan = 4.0f * rng.nextBipolar(); g.spray = rng.nextFloat();
+        g.sizeMs = 5.0f + 995.0f * rng.nextFloat(); g.density = 1.0f + 199.0f * rng.nextFloat();
+        g.pitchRandom = 1200.0f * rng.nextFloat(); g.panSpread = rng.nextFloat(); g.reverse = rng.nextFloat();
+        g.shape = (ss::GrainShape) (set % 3);
+        ss::SampleEngine e;
+        e.prepare (48000.0f);
+        auto p = exactParams (ss::Interpolation::Cubic);
+        p.mode = ss::PlayMode::Granular;
+        p.granular = g;
+        e.setParams (p);
+        e.submit (oneZone (twoToneSample()));
+        auto out = runSample (e, 24000, [&] (int pos)
+        {
+            if (pos == 0) e.process ({ nullptr, nullptr, 0 });
+            if (pos % 2048 == 0) { gInAudio = true; e.noteOn (36 + (int) (rng.nextFloat() * 60), 1.0f); gInAudio = false; }
+        });
+        for (float v : out.first) { finite = finite && std::isfinite (v); peak = std::max (peak, std::fabs (v)); }
+    }
+    CHECK (finite && peak < 8.0f, "20 random granular settings with chords stay finite and bounded (peak %.2f)", (double) peak);
+    CHECK (gAudioAllocations.load() == 0, "granular playback must not allocate (%ld)", gAudioAllocations.load());
+}
+
 int main()
 {
     struct T { const char* name; std::function<void()> fn; };
@@ -1877,6 +1968,9 @@ int main()
         { "sample: key/velocity zones, round-robin",  testSampleZonesAndRoundRobin },
         { "sample: instrument swap is RT-safe",       testSampleInstrumentSwapIsSafe },
         { "sample fx: bits, rate, distortion",        testSampleFx },
+        { "granular: position, pitch, level",         testGranularPositionAndPitch },
+        { "granular: scan through the recording",     testGranularScan },
+        { "granular: random settings, no allocation", testGranularStress },
     };
 
     for (const auto& t : tests)

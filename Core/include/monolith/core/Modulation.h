@@ -86,7 +86,7 @@ inline const char* modDestName (ModDest d) noexcept
         case ModDest::E1AnOsc2Pitch: return "E1 Osc 2 Pitch";
         case ModDest::SsCutoff:     return "Sample Cutoff";
         case ModDest::SsPitch:      return "Sample Pitch";
-        case ModDest::SsStart:      return "Sample Start";
+        case ModDest::SsStart:      return "Sample Start / Grain Pos";
         case ModDest::SsVolume:     return "Sample Volume";
         case ModDest::Count:        break;
     }

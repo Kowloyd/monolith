@@ -71,7 +71,9 @@ juce::StringArray ssIds (std::initializer_list<const char*> fields)
 std::vector<EditPanel::Section> sampleSections()
 {
     return {
-        { "PLAY",      ssIds ({ "interpolation", "attack", "decay", "sustain", "release", "velocity", "transpose", "fine", "start" }) },
+        { "PLAY",      ssIds ({ "mode", "interpolation", "attack", "decay", "sustain", "release", "velocity", "transpose", "fine", "start" }) },
+        { "GRANULAR",  ssIds ({ "grain.position", "grain.scan", "grain.spray", "grain.size", "grain.density", "grain.pitch",
+                                "grain.pan", "grain.reverse", "grain.shape" }) },
         { "FILTER/FX", ssIds ({ "filter.type", "filter.cutoff", "filter.resonance", "filter.drive", "filter.keytrack",
                                 "fx.type", "fx.drive", "fx.mix", "fx.bits", "fx.rate" }) },
         { "SPECTRAL",  spectralIds (IDs::ssSpec) },
@@ -593,7 +595,7 @@ void EditPanel::showSection (int index)
         String name = param->getName (40);
         // Shorter captions inside a section: the engine name is already in the title.
         for (const char* prefix : { "Engine One Spectral ", "Events Spectral ", "Sample Synth Spectral ", "Engine One ", "Event ",
-                                    "Sound Events ", "Analog ", "Sample Synth ", "Sample " })
+                                    "Sound Events ", "Analog ", "Sample Synth ", "Sample ", "Grain " })
             if (name.startsWith (prefix) && name.length() > (int) strlen (prefix))
             {
                 name = name.substring ((int) strlen (prefix));

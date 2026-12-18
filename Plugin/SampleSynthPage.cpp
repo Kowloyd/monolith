@@ -169,6 +169,16 @@ void WaveformView::paint (Graphics& g)
         g.drawText (kMarkers[m].label, Rectangle<float> (x + (m % 2 == 0 ? 2.0f : -14.0f), r.getY() + 2.0f, 12.0f, 12.0f),
                     Justification::centred);
     }
+    if (grainPosition >= 0.0f)
+    {
+        // Granular: the cloud's centre and its spray (relative to start..end).
+        const float x0 = xOf (start), x1 = xOf (end);
+        const float cx = x0 + (x1 - x0) * grainPosition, w = (x1 - x0) * grainSpray;
+        g.setColour (Palette::terracotta.withAlpha (0.22f));
+        g.fillRect (Rectangle<float>::leftTopRightBottom (std::max (x0, cx - w), r.getY(), std::min (x1, cx + w), r.getBottom()));
+        g.setColour (Palette::terracotta);
+        g.drawLine (cx, r.getY(), cx, r.getBottom(), 1.6f);
+    }
     if (status.isNotEmpty())
     {
         g.setColour (Palette::amber.withAlpha (0.9f));
@@ -360,9 +370,9 @@ SampleSynthPage::SampleSynthPage (MonolithProcessor& p, std::function<void()> on
         auto* b = subTabs.add (new TextButton (names[i]));
         b->setRadioGroupId (7301);
         b->setClickingTogglesState (true);
-        if (i == 1 || i == 2)
+        if (i == 2)
         {
-            b->getProperties().set ("phase", "F5");   // granular and transformations: Phase 5
+            b->getProperties().set ("phase", "F5");   // transformations: next step of Phase 5
             b->setEnabled (false);
         }
         b->onClick = [this, i] { showSubPage (i); };
@@ -440,6 +450,14 @@ SampleSynthPage::SampleSynthPage (MonolithProcessor& p, std::function<void()> on
         playControls.push_back (std::make_unique<LabeledKnob> (s, MonolithProcessor::ssId (f), title));
     playControls.push_back (std::make_unique<LabeledKnob> (s, IDs::ssVolume, "Volume"));
 
+    // ---- GRANULAR ----
+    granularControls.push_back (std::make_unique<LabeledChoice> (s, MonolithProcessor::ssId ("mode"), "Mode"));
+    granularControls.push_back (std::make_unique<LabeledChoice> (s, MonolithProcessor::ssId ("grain.shape"), "Grain Shape"));
+    for (const auto& [f, title] : std::initializer_list<std::pair<const char*, const char*>> {
+             { "grain.position", "Position" }, { "grain.scan", "Scan" }, { "grain.spray", "Spray" }, { "grain.size", "Size" },
+             { "grain.density", "Density" }, { "grain.pitch", "Pitch Rnd" }, { "grain.pan", "Pan Spread" }, { "grain.reverse", "Reverse" } })
+        granularControls.push_back (std::make_unique<LabeledKnob> (s, MonolithProcessor::ssId (f), title));
+
     // ---- SPECTRAL ----
     spectralControls.push_back (std::make_unique<ParamToggle> (s, MonolithProcessor::specId (IDs::ssSpec, "on"), "Spectral"));
     spectralControls.push_back (std::make_unique<ParamToggle> (s, MonolithProcessor::specId (IDs::ssSpec, "freeze"), "Freeze"));
@@ -457,7 +475,7 @@ SampleSynthPage::SampleSynthPage (MonolithProcessor& p, std::function<void()> on
              { "fx.drive", "Drive" }, { "fx.mix", "Mix" }, { "fx.bits", "Bits" }, { "fx.rate", "Rate" } })
         fxControls.push_back (std::make_unique<LabeledKnob> (s, MonolithProcessor::ssId (f), title));
 
-    for (auto* v : { &playControls, &spectralControls, &fxControls })
+    for (auto* v : { &playControls, &granularControls, &spectralControls, &fxControls })
         for (auto& c : *v)
             addChildComponent (*c);
 
@@ -470,12 +488,14 @@ SampleSynthPage::~SampleSynthPage() { stopTimer(); }
 
 void SampleSynthPage::showSubPage (int index)
 {
-    subPage = index == 1 || index == 2 ? 0 : index;
+    subPage = index == 2 ? 0 : index;
     subTabs[subPage]->setToggleState (true, dontSendNotification);
     const bool play = subPage == 0;
-    for (auto* c : { (Component*) &waveform, (Component*) &zoneBox, (Component*) &loopBox, (Component*) &normaliseButton,
+    waveform.setVisible (play || subPage == 1);
+    for (auto* c : { (Component*) &zoneBox, (Component*) &loopBox, (Component*) &normaliseButton,
                      (Component*) &trimButton, (Component*) &removeButton })
         c->setVisible (play);
+    for (auto& c : granularControls) c->setVisible (subPage == 1);
     for (auto* f : fields) f->setVisible (play);
     for (auto& c : playControls) c->setVisible (play);
     for (auto& c : spectralControls) c->setVisible (subPage == 3);
@@ -624,6 +644,17 @@ void SampleSynthPage::timerCallback()
         waveform.repaint();
     }
 
+    // Granular overlay on the waveform while that page is open.
+    const bool granular = subPage == 1;
+    const float gp = granular ? processor.apvts.getRawParameterValue (MonolithProcessor::ssId ("grain.position"))->load() : -1.0f;
+    const float gs = granular ? processor.apvts.getRawParameterValue (MonolithProcessor::ssId ("grain.spray"))->load() : 0.0f;
+    if (std::fabs (gp - waveform.grainPosition) > 1.0e-4f || std::fabs (gs - waveform.grainSpray) > 1.0e-4f)
+    {
+        waveform.grainPosition = gp;
+        waveform.grainSpray = gs;
+        waveform.repaint();
+    }
+
     const int zone = processor.sampler.uiZoneIndex.load();
     const float pos = zone == selected ? processor.sampler.uiPlayPosition.load() : -1.0f;
     if (std::fabs (pos - waveform.playhead) > 0.001f)
@@ -654,6 +685,11 @@ void SampleSynthPage::resized()
     for (size_t i = 1; i < playControls.size(); ++i)
         playControls[i]->setBounds (446 + (int) (i - 1) * 74, 222, 72, 112);
 
+    granularControls[0]->setBounds (316, 148, 150, 48);
+    granularControls[1]->setBounds (476, 148, 150, 48);
+    for (size_t i = 2; i < granularControls.size(); ++i)
+        granularControls[i]->setBounds (316 + (int) (i - 2) * 81, 210, 78, 124);
+
     spectralControls[0]->setBounds (316, 60, 120, 28);
     spectralControls[1]->setBounds (316, 100, 120, 28);
     for (size_t i = 2; i < spectralControls.size(); ++i)
@@ -673,6 +709,15 @@ void SampleSynthPage::paint (Graphics& g)
     g.drawLine (306.0f, 4.0f, 306.0f, 330.0f, 1.0f);
     if (subPage == 0)
         rule (g, 316.0f, 960.0f, 222.0f);
+    else if (subPage == 1)
+    {
+        g.setColour (Palette::aluminium.withAlpha (0.8f));
+        g.setFont (uiFont (11.5f));
+        g.drawFittedText (CharPointer_UTF8 ("Mode Granular: notes play a cloud of grains from the selected zones. "
+                                            "The red line is the position, the shaded band the spray."),
+                          Rectangle<int> (640, 146, 320, 52), Justification::centredLeft, 3);
+        rule (g, 316.0f, 960.0f, 204.0f);
+    }
     else if (subPage == 4)
     {
         g.setColour (Palette::cashmere);

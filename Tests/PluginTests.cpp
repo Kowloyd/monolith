@@ -967,6 +967,34 @@ static void testSamplePresetsAndRouting()
     folder.deleteRecursively();
 }
 
+static void testGranularThroughPlugin()
+{
+    const auto folder = sampleTestFolder ("granular");
+    WavAudioFormat wav;
+    const auto file = folder.getChildFile ("texture.wav");
+    writeAudio (file, wav, testSignal (2, 96000, 41), 24);
+    MonolithProcessor p;
+    setParam (p, IDs::mode, 2.0f);
+    setParam (p, MonolithProcessor::ssId ("mode").toRawUTF8(), 1.0f);   // Granular
+    setParam (p, MonolithProcessor::ssId ("grain.scan").toRawUTF8(), 0.5f);
+    setParam (p, MonolithProcessor::ssId ("grain.reverse").toRawUTF8(), 0.3f);
+    prepare (p, 48000.0, 512);
+    addZoneAndWait (p, file, 60);
+    const auto held = render (p, 48000.0, 512, 2.0, [] (MidiBuffer& m, int pos)
+    {
+        if (pos == 0) for (int n : { 48, 55, 60 }) m.addEvent (MidiMessage::noteOn (1, n, (uint8) 100), 0);
+    });
+    CHECK (held.finite && held.mainRms > 1.0e-3 && held.mainPeak <= 0.8914f,
+           "granular mode plays through the plugin (rms %.4f, peak %.3f)", held.mainRms, (double) held.mainPeak);
+    render (p, 48000.0, 512, 0.1, [] (MidiBuffer& m, int pos)
+    {
+        if (pos == 0) for (int n : { 48, 55, 60 }) m.addEvent (MidiMessage::noteOff (1, n), 0);
+    });
+    render (p, 48000.0, 512, 2.0);
+    CHECK (p.activeVoices.load() == 0, "granular voices end after their release");
+    folder.deleteRecursively();
+}
+
 static void testOldProjectLoads()
 {
     // A v0.2 project: schema 1, no mixer parameters.
@@ -1097,6 +1125,7 @@ int main()
         { "Sample Synth: loading never blocks audio",         testSampleLoadDoesNotBlock },
         { "Sample Synth: projects, moved files (hash)",       testSampleStateAndRelocation },
         { "Sample Synth: presets, outputs",                   testSamplePresetsAndRouting },
+        { "Sample Synth: granular through the plugin",       testGranularThroughPlugin },
         { "old v0.2 project loads",                        testOldProjectLoads },
         { "sample rates 44.1-192 kHz, blocks 1-4096",      testBlockSizesAndRates },
         { "sample-accurate MIDI",                          testSampleAccurateMidi },

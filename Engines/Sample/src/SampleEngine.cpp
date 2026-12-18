@@ -24,6 +24,29 @@ const char* loopModeName (LoopMode m) noexcept
     return "";
 }
 
+const char* playModeName (PlayMode m) noexcept
+{
+    switch (m)
+    {
+        case PlayMode::Classic:  return "Classic";
+        case PlayMode::Granular: return "Granular";
+        case PlayMode::Count:    break;
+    }
+    return "";
+}
+
+const char* grainShapeName (GrainShape g) noexcept
+{
+    switch (g)
+    {
+        case GrainShape::Smooth:     return "Smooth";
+        case GrainShape::Flat:       return "Flat";
+        case GrainShape::Percussive: return "Percussive";
+        case GrainShape::Count:      break;
+    }
+    return "";
+}
+
 const char* interpolationName (Interpolation i) noexcept
 {
     switch (i)
@@ -189,6 +212,12 @@ void SampleVoice::start (const SampleInstrument* inst, const Zone* z, int newNot
     env.reset();
     env.gate (true);
     ampPrev = p.attack <= 0.0f ? 1.0f : 0.0f;   // instant attack: full level from the first sample
+
+    // Granular state: an empty cloud; the first grain starts at once.
+    for (auto& g : grains) g.active = false;
+    playhead = 0.0;
+    grainCountdown = 0.0f;
+    rng.seedWith (0x6772616eULL + newOrder * 2654435761ULL);
 }
 
 void SampleVoice::steal() noexcept
@@ -263,6 +292,15 @@ void SampleVoice::render (float* outL, float* outR, int n, const SampleParams& p
     const int le = std::clamp (zone->loopEndSample(), ls, end);
     const bool hasLoop = zone->loop != LoopMode::Off && le - ls >= 2;
     const int xf = std::clamp (zone->crossfade, 0, std::min (le - ls, ls - zone->start));
+    if (p.mode == PlayMode::Granular)
+    {
+        renderGranular (outL, outR, n, p, semis, ampPrev, (amp - ampPrev) / (float) n, gl, gr);
+        ampPrev = amp;
+        if (released && ! env.isActive())
+            active = false;
+        return;
+    }
+
     const bool endIsCut = end < s.length;
     const float* dl = s.channel (0);
     const float* dr = s.channel (1);
@@ -323,6 +361,110 @@ void SampleVoice::render (float* outL, float* outR, int n, const SampleParams& p
 
     if (released && ! env.isActive())
         active = false;
+}
+
+void SampleVoice::renderGranular (float* outL, float* outR, int n, const SampleParams& p, float semis, float a,
+                                  float ampStep, float gl, float gr) noexcept
+{
+    const SampleData& s = *zone->sample;
+    const auto& g = p.granular;
+    const int zs = zone->start, ze = zone->endSample();
+    const int len = std::max (2, ze - zs);
+    const double srRatio = s.sampleRate / (double) outRate;
+    const float baseStep = std::exp2 (semis / 12.0f) * (float) srRatio;
+    const int grainLen = std::max (16, (int) (clampf (g.sizeMs, 5.0f, 1000.0f) * 0.001f * outRate));
+    const float density = clampf (g.density, 0.5f, 500.0f);
+    const float interval = outRate / density;
+    const double scanStep = (double) clampf (g.scan, -4.0f, 4.0f) * srRatio;
+    const float spray = clampf (g.spray, 0.0f, 1.0f);
+    const float pitchRand = clampf (g.pitchRandom, 0.0f, 2400.0f) / 1200.0f;
+    const float panSpread = clampf (g.panSpread, 0.0f, 1.0f);
+    const float reverse = clampf (g.reverse, 0.0f, 1.0f);
+
+    // Level: grains add up roughly like uncorrelated signals, so divide by the square root of
+    // the overlap (scaled by the window's mean square); sparse clouds keep their peaks.
+    const float meanSquare = g.shape == GrainShape::Flat ? 0.8f : g.shape == GrainShape::Percussive ? 0.25f : 0.375f;
+    const float overlap = density * (float) grainLen / outRate;
+    const float norm = std::min (1.0f, 1.0f / std::sqrt (std::max (1.0e-3f, overlap * meanSquare)));
+
+    auto window = [&g] (float t)
+    {
+        switch (g.shape)
+        {
+            case GrainShape::Flat:
+                if (t < 0.125f) return 0.5f - 0.5f * std::cos (kPi * t / 0.125f);
+                if (t > 0.875f) return 0.5f - 0.5f * std::cos (kPi * (1.0f - t) / 0.125f);
+                return 1.0f;
+            case GrainShape::Percussive:
+                return t < 0.03f ? t / 0.03f : std::exp (-4.0f * (t - 0.03f) / 0.97f) * (1.0f - std::pow (t, 8.0f));
+            case GrainShape::Smooth:
+            case GrainShape::Count:
+                break;
+        }
+        return 0.5f - 0.5f * std::cos (2.0f * kPi * t);
+    };
+
+    const float* dl = s.channel (0);
+    const float* dr = s.channel (1);
+    const bool stereo = s.numChannels > 1;
+    const float centre = clampf (g.position + p.modStart, 0.0f, 1.0f);
+
+    for (int i = 0; i < n; ++i)
+    {
+        // The position travels (scan) and wraps inside the zone.
+        playhead += scanStep;
+        if (playhead >= (double) len) playhead -= (double) len;
+        if (playhead < 0.0) playhead += (double) len;
+
+        grainCountdown -= 1.0f;
+        if (grainCountdown <= 0.0f)
+        {
+            grainCountdown += interval * (0.8f + 0.4f * rng.nextFloat());   // a little jitter avoids a buzz
+            for (auto& gr0 : grains)
+                if (! gr0.active)
+                {
+                    double at = (double) zs + std::fmod ((double) centre * len + playhead, (double) len)
+                              + (double) (spray * (float) len * rng.nextBipolar());
+                    at = std::clamp (at, (double) zs, (double) (ze - 1));
+                    float step = baseStep * (pitchRand > 0.0f ? std::exp2 (pitchRand * rng.nextBipolar()) : 1.0f);
+                    if (reverse > 0.0f && rng.nextFloat() < reverse)
+                        step = -step;
+                    const float pan = panSpread * rng.nextBipolar();
+                    gr0 = { at, (double) step, 0, grainLen, pan > 0.0f ? 1.0f - pan : 1.0f, pan < 0.0f ? 1.0f + pan : 1.0f, true };
+                    break;
+                }
+        }
+
+        float l = 0.0f, r = 0.0f;
+        for (auto& gr0 : grains)
+        {
+            if (! gr0.active)
+                continue;
+            if (gr0.pos >= (double) zs && gr0.pos < (double) (ze - 1))
+            {
+                const float w = window ((float) gr0.age / (float) gr0.length);
+                const float xl = read (dl, gr0.pos, Interpolation::Cubic, 1.0f);
+                const float xr = stereo ? read (dr, gr0.pos, Interpolation::Cubic, 1.0f) : xl;
+                l += xl * w * gr0.gainL;
+                r += xr * w * gr0.gainR;
+            }
+            gr0.pos += gr0.step;
+            if (++gr0.age >= gr0.length)
+                gr0.active = false;
+        }
+
+        float gain = a * norm;
+        a += ampStep;
+        if (fading)
+        {
+            fadeGain -= fadeStep;
+            if (fadeGain <= 0.0f) { fadeGain = 0.0f; active = false; }
+            gain *= fadeGain;
+        }
+        outL[i] += l * gain * gl;
+        outR[i] += r * gain * gr;
+    }
+    pos = (double) zs + std::fmod ((double) centre * len + playhead, (double) len);   // for the waveform's playhead
 }
 
 // ============================================================================

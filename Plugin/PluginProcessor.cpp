@@ -66,12 +66,15 @@ enum SsField
     SsInterp, SsAttack, SsDecay, SsSustain, SsRelease, SsVelocity, SsTranspose, SsFine, SsStart,
     SsFilterType, SsCutoff, SsResonance, SsFilterDrive, SsKeyTrack,
     SsFxType, SsFxDrive, SsFxMix, SsBits, SsRate,
+    SsMode, SsGrPos, SsGrScan, SsGrSpray, SsGrSize, SsGrDensity, SsGrPitch, SsGrPan, SsGrReverse, SsGrShape,
     SsFieldCount
 };
 const char* const kSsFields[SsFieldCount] = {
     "interpolation", "attack", "decay", "sustain", "release", "velocity", "transpose", "fine", "start",
     "filter.type", "filter.cutoff", "filter.resonance", "filter.drive", "filter.keytrack",
     "fx.type", "fx.drive", "fx.mix", "fx.bits", "fx.rate",
+    "mode", "grain.position", "grain.scan", "grain.spray", "grain.size", "grain.density", "grain.pitch", "grain.pan",
+    "grain.reverse", "grain.shape",
 };
 
 juce::StringArray shapeNames()
@@ -306,6 +309,32 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
         rateRange.setSkewForCentre (8000.0f);
         p.push_back (std::make_unique<AudioParameterFloat> (sp (SsRate), "Sample Rate Reduce", rateRange, 0.0f,
                          AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 1.0f ? String ("Off") : String (juce::roundToInt (v)) + " Hz"; })));
+
+        // Play mode and granular (Phase 5)
+        p.push_back (std::make_unique<AudioParameterChoice> (sp (SsMode), "Sample Mode",
+                         enumNames (monolith::sample::PlayMode::Count, monolith::sample::playModeName), 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrPos), "Grain Position", NormalisableRange<float> (0.0f, 1.0f), 0.3f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrScan), "Grain Scan", NormalisableRange<float> (-2.0f, 2.0f, 0.01f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 2) + "x"; })));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrSpray), "Grain Spray", NormalisableRange<float> (0.0f, 1.0f, 0.0f, 0.5f), 0.05f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        NormalisableRange<float> sizeRange (5.0f, 1000.0f);
+        sizeRange.setSkewForCentre (80.0f);
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrSize), "Grain Size", sizeRange, 80.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (juce::roundToInt (v)) + " ms"; })));
+        NormalisableRange<float> densityRange (1.0f, 200.0f);
+        densityRange.setSkewForCentre (20.0f);
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrDensity), "Grain Density", densityRange, 20.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " /s"; })));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrPitch), "Grain Pitch Random", NormalisableRange<float> (0.0f, 1200.0f, 0.0f, 0.5f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (juce::roundToInt (v)) + " ct"; })));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrPan), "Grain Pan Spread", NormalisableRange<float> (0.0f, 1.0f), 0.3f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsGrReverse), "Grain Reverse", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (sp (SsGrShape), "Grain Shape",
+                         enumNames (monolith::sample::GrainShape::Count, monolith::sample::grainShapeName), 0));
 
         // Mixer channel
         NormalisableRange<float> ssVol (-60.0f, 6.0f, 0.1f);
@@ -585,6 +614,16 @@ monolith::sample::SampleParams MonolithProcessor::readSample() const noexcept
     p.transpose = v (SsTranspose);
     p.fine = v (SsFine);
     p.startOffset = v (SsStart);
+    p.mode = static_cast<monolith::sample::PlayMode> (juce::jlimit (0, (int) monolith::sample::PlayMode::Count - 1, (int) v (SsMode)));
+    p.granular.position = v (SsGrPos);
+    p.granular.scan = v (SsGrScan);
+    p.granular.spray = v (SsGrSpray);
+    p.granular.sizeMs = v (SsGrSize);
+    p.granular.density = v (SsGrDensity);
+    p.granular.pitchRandom = v (SsGrPitch);
+    p.granular.panSpread = v (SsGrPan);
+    p.granular.reverse = v (SsGrReverse);
+    p.granular.shape = static_cast<monolith::sample::GrainShape> (juce::jlimit (0, 2, (int) v (SsGrShape)));
     return p;
 }
 

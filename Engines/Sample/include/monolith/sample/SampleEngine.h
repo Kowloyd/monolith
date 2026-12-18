@@ -18,6 +18,7 @@
 #pragma once
 
 #include "monolith/core/Modulation.h"
+#include "monolith/core/Random.h"
 #include "monolith/core/Types.h"
 
 #include <array>
@@ -81,8 +82,30 @@ struct SampleInstrument
 enum class Interpolation : int { Linear = 0, Cubic, Sinc, Count };
 const char* interpolationName (Interpolation i) noexcept;
 
+// How a voice turns the recording into sound. Append only (saved in projects).
+enum class PlayMode : int { Classic = 0, Granular, Count };
+const char* playModeName (PlayMode m) noexcept;
+
+enum class GrainShape : int { Smooth = 0, Flat, Percussive, Count };   // Hann, Tukey, fast attack
+const char* grainShapeName (GrainShape s) noexcept;
+
+struct GranularParams
+{
+    float position = 0.3f;      // 0..1 of the zone's start..end
+    float scan = 0.0f;          // how fast the position travels, x real time (-2..2; 0 = frozen)
+    float spray = 0.05f;        // random position spread, 0..1 of the zone
+    float sizeMs = 80.0f;       // grain length, 5..1000 ms
+    float density = 20.0f;      // grains per second, 1..200
+    float pitchRandom = 0.0f;   // cents of random detune per grain, 0..1200
+    float panSpread = 0.3f;     // 0..1
+    float reverse = 0.0f;       // probability a grain plays backwards, 0..1
+    GrainShape shape = GrainShape::Smooth;
+};
+
 struct SampleParams
 {
+    PlayMode mode = PlayMode::Classic;
+    GranularParams granular {};
     Interpolation interpolation = Interpolation::Sinc;
     float attack = 0.002f, decay = 0.5f, sustain = 1.0f, release = 0.25f;   // seconds; attack 0 = instant
     float velocity = 0.7f;         // sensitivity 0..1
@@ -123,6 +146,22 @@ public:
 
 private:
     float read (const float* d, double position, Interpolation mode, float cutoffStep) const noexcept;
+    void renderGranular (float* outL, float* outR, int n, const SampleParams& p, float semis, float amp, float ampStep,
+                         float gl, float gr) noexcept;
+
+    // Granular: a cloud of short windowed reads around a travelling position.
+    struct Grain
+    {
+        double pos = 0.0, step = 1.0;
+        int age = 0, length = 0;
+        float gainL = 1.0f, gainR = 1.0f;
+        bool active = false;
+    };
+    static constexpr int kMaxGrains = 48;
+    std::array<Grain, kMaxGrains> grains {};
+    double playhead = 0.0;
+    float grainCountdown = 0.0f;
+    Pcg32 rng { 7 };
 
     float outRate = 48000.0f;
     const SampleInstrument* instrument = nullptr;

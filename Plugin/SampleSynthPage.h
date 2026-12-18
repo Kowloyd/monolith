@@ -29,6 +29,7 @@ public:
     std::function<void()> onEdited;
     float playhead = -1.0f;   // 0..1, or < 0 for none
     juce::String status;      // "loading..." or the last error
+    float grainPosition = -1.0f, grainSpray = 0.0f;   // granular overlay (0..1), or < 0 for none
 
 private:
     int lengthOf() const;
@@ -92,6 +93,8 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
 
+    void updateNow() { timerCallback(); }   // what the timer does, at once (snapshots, tests)
+
     // Loads files as zones: one file covers the keyboard, several go on consecutive keys from C2.
     void addFiles (const juce::Array<juce::File>& files, bool replace);
 
@@ -115,7 +118,7 @@ private:
     juce::ComboBox zoneBox, loopBox;
     juce::TextButton normaliseButton { "NORMALISE" }, trimButton { "TRIM" }, removeButton { "REMOVE" };
     juce::OwnedArray<ZoneField> fields;
-    std::vector<std::unique_ptr<juce::Component>> playControls, spectralControls, fxControls;
+    std::vector<std::unique_ptr<juce::Component>> playControls, granularControls, spectralControls, fxControls;
 
     bool rebuildPending = false;
     double lastEdit = 0.0;
