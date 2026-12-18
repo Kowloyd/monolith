@@ -121,7 +121,24 @@ int main (int argc, char** argv)
     }
     if (! renderPage ("_supersaw"))
         return 1;
-    if (monolithEditor != nullptr) monolithEditor->sawPage().showSubPage (1);
+    auto setSaw = [&processor] (const char* f, float v)
+    {
+        if (auto* prm = processor.apvts.getParameter (MonolithProcessor::swId (f)))
+            prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+    };
+    setSaw ("config", 2.0f);    // Dense
+    setSaw ("density", 16.0f);
+    setSaw ("detune", 0.7f);
+    if (monolithEditor != nullptr) monolithEditor->sawPage().updateNow();
+    if (! renderPage ("_supersaw_dense"))
+        return 1;
+    setSaw ("config", 0.0f);
+    setSaw ("density", 7.0f);
+    setSaw ("detune", 0.35f);
+    if (monolithEditor != nullptr) { monolithEditor->sawPage().showSubPage (1); monolithEditor->sawPage().updateNow(); }
+    if (! renderPage ("_supersaw_tone"))
+        return 1;
+    if (monolithEditor != nullptr) monolithEditor->sawPage().showSubPage (2);
     if (! renderPage ("_supersaw_filter"))
         return 1;
     if (monolithEditor != nullptr) { monolithEditor->sawPage().showSubPage (0); monolithEditor->openEdit (Page::SuperSaw); }

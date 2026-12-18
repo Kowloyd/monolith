@@ -107,14 +107,14 @@ int main (int argc, char** argv)
             const int line[] = { 57, 60, 64, 69, 72, 69, 64, 60, 57, 62, 65, 69, 74, 69, 65, 62 };
             for (int i = 0; i < 16; ++i) n.push_back ({ i * 0.19, line[i], 100, 0.17 });
             n.push_back ({ 3.1, 76, 110, 1.6 });
-            parts.push_back ({ 0.0, preset ("Supersaw Lead", n, 5.4), "SuperSaw - Supersaw Lead (7 saws)" });
+            parts.push_back ({ 0.0, preset ("Supersaw Lead", n, 5.4), "SuperSaw - Supersaw Lead (Classic, 7 saws)" });
         }
         // 2. Hyper Wall: slow cinematic chords, 9 saws, spectral blur.
         {
             std::vector<Note> n;
             append (n, chord (0.0, { 38, 50, 57, 62, 65 }, 100, 3.6));
             append (n, chord (3.8, { 34, 46, 53, 58, 62 }, 100, 3.6));
-            parts.push_back ({ 5.6, preset ("Hyper Wall", n, 10.5), "SuperSaw - Hyper Wall (9 saws, filter env, spectral)" });
+            parts.push_back ({ 5.6, preset ("Hyper Wall", n, 10.5), "SuperSaw - Hyper Wall (Dense, 16 saws, spectral)" });
         }
         // 3. Plucks.
         {
@@ -129,7 +129,7 @@ int main (int argc, char** argv)
         {
             std::vector<Note> n { { 0.0, 64, 100, 0.9 }, { 0.8, 67, 100, 0.5 }, { 1.2, 72, 100, 0.9 }, { 2.0, 71, 100, 0.4 },
                                   { 2.3, 69, 100, 0.5 }, { 2.7, 67, 100, 0.6 }, { 3.2, 64, 100, 1.4 } };
-            parts.push_back ({ 22.2, preset ("Glide Lead", n, 5.2), "SuperSaw - Glide Lead (legato, glide)" });
+            parts.push_back ({ 22.2, preset ("Glide Lead", n, 5.2), "SuperSaw - Glide Lead (Asymmetric, legato, glide)" });
         }
         // 5. Mono unison bass.
         {
@@ -149,7 +149,7 @@ int main (int argc, char** argv)
         {
             std::vector<Note> n;
             for (int i = 0; i < 6; ++i) append (n, chord (i * 0.45 + (i >= 3 ? 0.3 : 0.0), { 50, 57, 62, 65 }, 115, 0.15));
-            parts.push_back ({ 41.0, render (sawOnly ("Retrigger Stab"), n, 4.0), "SuperSaw - Retrigger Stab (9 saws, phases reset)" });
+            parts.push_back ({ 41.0, render (sawOnly ("Retrigger Stab"), n, 4.0), "SuperSaw - Retrigger Stab (Wide, phase reset + random)" });
         }
     }
     else

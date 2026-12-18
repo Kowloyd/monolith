@@ -27,6 +27,8 @@ struct FactoryPreset
 //             11 LFO1Rate 12 LFO2Rate 13 E1SpecShift 14 E1SpecBlur 15 EvSpecShift 16 EvSpecBlur
 //             17 E1AnCutoff 18 E1AnPw 19 E1Osc2Pitch 20 SsCutoff 21 SsPitch 22 SsStart 23 SsVolume
 //             24 SsMorph 25 SsSpeed 26 SawDetune 27 SawMix 28 SawCutoff 29 SawPitch 30 SawVolume
+//             31 SawWidth 32 SawDensity 33 SawPan 34 SawRandom 35 SawSpread
+//  saw config 0 Classic 1 Wide 2 Dense 3 Asymmetric 4 Experimental 5 Custom
 //  play mode  0 Engine One 1 Sound Events 2 Sample Synth 3 E1+Sample 4 SuperSaw 5 E1+SuperSaw 6 All Three
 //  generator  0 Impact 1 Boom 2 Riser
 const std::vector<FactoryPreset>& factory()
@@ -129,12 +131,12 @@ const std::vector<FactoryPreset>& factory()
 
         // SuperSaw (Phase 6). New patches go after the older ones: host program numbers stay.
         { "Supersaw Lead", "SuperSaw", PresetScope::Patch, {
-            { "global.mode", 4 }, { "sw.unison", 7 }, { "sw.detune", 0.45f }, { "sw.mix", 0.65f }, { "sw.stereo", 0.9f },
+            { "global.mode", 4 }, { "sw.density", 7.0f }, { "sw.detune", 0.45f }, { "sw.mix", 0.65f }, { "sw.stereo", 0.9f },
             { "sw.cutoff", 9000.0f }, { "sw.resonance", 0.15f }, { "sw.drive", 0.15f },
             { "sw.aenv.attack", 0.005f }, { "sw.aenv.decay", 0.3f }, { "sw.aenv.sustain", 0.85f }, { "sw.aenv.release", 0.35f } } },
 
         { "Hyper Wall", "SuperSaw", PresetScope::Patch, {
-            { "global.mode", 4 }, { "sw.unison", 9 }, { "sw.detune", 0.6f }, { "sw.mix", 0.8f }, { "sw.stereo", 1.0f },
+            { "global.mode", 4 }, { "sw.config", 2 }, { "sw.density", 16.0f }, { "sw.detune", 0.6f }, { "sw.mix", 0.8f }, { "sw.stereo", 1.0f },
             { "sw.drift", 0.3f }, { "sw.sub", 0.3f }, { "sw.cutoff", 2500.0f }, { "sw.envamount", 0.25f },
             { "sw.fenv.attack", 1.5f }, { "sw.fenv.decay", 3.0f }, { "sw.fenv.sustain", 0.4f }, { "sw.fenv.release", 2.0f },
             { "sw.aenv.attack", 1.2f }, { "sw.aenv.decay", 2.0f }, { "sw.aenv.sustain", 0.9f }, { "sw.aenv.release", 3.0f },
@@ -142,19 +144,19 @@ const std::vector<FactoryPreset>& factory()
             { "mod.lfo2.rate", 0.1f }, { "mod.slot1.source", 2 }, { "mod.slot1.dest", 28 }, { "mod.slot1.amount", 0.15f } } },
 
         { "Saw Pluck", "SuperSaw", PresetScope::Patch, {
-            { "global.mode", 4 }, { "sw.unison", 5 }, { "sw.detune", 0.3f }, { "sw.mix", 0.5f },
+            { "global.mode", 4 }, { "sw.density", 5.0f }, { "sw.detune", 0.3f }, { "sw.mix", 0.5f },
             { "sw.cutoff", 400.0f }, { "sw.resonance", 0.3f }, { "sw.envamount", 0.55f }, { "sw.velocity", 0.7f },
             { "sw.fenv.attack", 0.0f }, { "sw.fenv.decay", 0.35f }, { "sw.fenv.sustain", 0.0f }, { "sw.fenv.release", 0.3f },
             { "sw.aenv.attack", 0.001f }, { "sw.aenv.decay", 0.5f }, { "sw.aenv.sustain", 0.0f }, { "sw.aenv.release", 0.4f } } },
 
         { "Glide Lead", "SuperSaw", PresetScope::Patch, {
-            { "global.mode", 4 }, { "sw.voicemode", 2 }, { "sw.glide", 0.12f }, { "sw.unison", 7 }, { "sw.detune", 0.3f },
+            { "global.mode", 4 }, { "sw.voicemode", 2 }, { "sw.glide", 0.12f }, { "sw.config", 3 }, { "sw.density", 9.0f }, { "sw.fatness", 0.4f }, { "sw.detune", 0.3f },
             { "sw.sub", 0.4f }, { "sw.cutoff", 5000.0f }, { "sw.resonance", 0.25f }, { "sw.drive", 0.3f },
             { "mod.slot1.source", 6 }, { "mod.slot1.dest", 28 }, { "mod.slot1.amount", 0.3f } } },
 
         { "Bells Over Saws", "Layer", PresetScope::Patch, {
             { "global.mode", 5 }, { "matter.materialA", 8 }, { "matter.hardness", 0.8f },
-            { "sw.unison", 7 }, { "sw.detune", 0.4f }, { "sw.cutoff", 3000.0f },
+            { "sw.config", 1 }, { "sw.density", 7.0f }, { "sw.detune", 0.4f }, { "sw.cutoff", 3000.0f },
             { "sw.aenv.attack", 0.6f }, { "sw.aenv.release", 1.5f }, { "mix.sw.volume", -6.0f } } },
 
         // Engine One only
@@ -174,13 +176,13 @@ const std::vector<FactoryPreset>& factory()
 
         // SuperSaw only
         { "Unison Bass", "SuperSaw", PresetScope::SuperSaw, {
-            { "sw.octave", -1 }, { "sw.voicemode", 1 }, { "sw.unison", 5 }, { "sw.detune", 0.2f }, { "sw.mix", 0.4f },
+            { "sw.octave", -1 }, { "sw.voicemode", 1 }, { "sw.density", 5.0f }, { "sw.fatness", 0.5f }, { "sw.detune", 0.2f }, { "sw.mix", 0.4f },
             { "sw.stereo", 0.3f }, { "sw.sub", 0.7f }, { "sw.cutoff", 600.0f }, { "sw.resonance", 0.2f }, { "sw.envamount", 0.35f },
             { "sw.fenv.decay", 0.4f }, { "sw.fenv.sustain", 0.2f },
             { "sw.aenv.attack", 0.002f }, { "sw.aenv.decay", 0.3f }, { "sw.aenv.sustain", 0.8f }, { "sw.aenv.release", 0.15f } } },
 
         { "Retrigger Stab", "SuperSaw", PresetScope::SuperSaw, {
-            { "sw.retrigger", 1 }, { "sw.unison", 9 }, { "sw.detune", 0.5f }, { "sw.cutoff", 1800.0f }, { "sw.envamount", 0.4f },
+            { "sw.retrigger", 1 }, { "sw.random", 0.15f }, { "sw.config", 1 }, { "sw.density", 9.0f }, { "sw.detune", 0.5f }, { "sw.cutoff", 1800.0f }, { "sw.envamount", 0.4f },
             { "sw.fenv.decay", 0.25f }, { "sw.fenv.sustain", 0.1f },
             { "sw.aenv.attack", 0.001f }, { "sw.aenv.decay", 0.35f }, { "sw.aenv.sustain", 0.0f }, { "sw.aenv.release", 0.25f } } },
 
@@ -348,6 +350,12 @@ ValueTree PresetManager::capture (const String& name, const String& category, Pr
         const auto zones = apvts.state.getChildWithName ("SAMPLE_SYNTH");
         tree.appendChild (zones.isValid() ? zones.createCopy() : ValueTree ("SAMPLE_SYNTH"), nullptr);
     }
+    if (scope == PresetScope::Patch || scope == PresetScope::SuperSaw)
+    {
+        const auto custom = apvts.state.getChildWithName ("SAW_CUSTOM");
+        if (custom.isValid())
+            tree.appendChild (custom.createCopy(), nullptr);
+    }
     return tree;
 }
 
@@ -380,6 +388,15 @@ void PresetManager::apply (const ValueTree& preset)
         target.copyPropertiesAndChildrenFrom (zones, nullptr);
         if (onSampleZonesLoaded)
             onSampleZonesLoaded();
+    }
+    // SuperSaw Custom table: only when the preset carries one.
+    const auto custom = preset.getChildWithName ("SAW_CUSTOM");
+    if (custom.isValid() && (scope == PresetScope::Patch || scope == PresetScope::SuperSaw))
+    {
+        auto target = apvts.state.getOrCreateChildWithName ("SAW_CUSTOM", nullptr);
+        target.copyPropertiesAndChildrenFrom (custom, nullptr);
+        if (onSawCustomLoaded)
+            onSawCustomLoaded();
     }
     setCurrentName (preset.getProperty ("name").toString());
 }

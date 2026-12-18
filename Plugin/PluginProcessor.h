@@ -17,6 +17,7 @@
 #include "monolith/sample/SampleEngine.h"
 #include "monolith/supersaw/SuperSawEngine.h"
 
+#include <array>
 #include <atomic>
 #include <vector>
 
@@ -150,6 +151,11 @@ public:
     // SuperSaw (Engine Three in the panel order: ENGINE ONE, SAMPLE SYNTH, SUPERSAW).
     monolith::supersaw::SuperSawEngine supersaw;
     std::atomic<float> superSawRms { 0.0f };
+    // Custom configuration table (offset and level per saw). Lives in the state as SAW_CUSTOM;
+    // the message thread edits the tree and calls sawCustomChanged(), the audio thread reads the copy.
+    juce::ValueTree sawCustom();
+    void sawCustomChanged();
+    monolith::supersaw::CustomTable customTable() const noexcept;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
@@ -246,6 +252,7 @@ private:
     double swSumSq = 0.0;
     float swModGainPrev = 1.0f, swModGain = 1.0f;
     std::vector<std::atomic<float>*> pSw;   // SuperSaw parameters, see kSwFields
+    std::array<std::atomic<float>, 2 * monolith::supersaw::kMaxSaws> customAtoms {};
     std::atomic<float>* pSwOn = nullptr;
     std::atomic<float>* pSwVolume = nullptr;
     std::atomic<float>* pSwPan = nullptr;

@@ -83,19 +83,21 @@ const char* const kSsFields[SsFieldCount] = {
 // SuperSaw parameters: id suffix after "sw.", fixed order used by readSaw().
 enum SwField
 {
-    SwUnison, SwDetune, SwMix, SwStereo, SwDrift, SwRetrigger, SwOctave, SwSemitone, SwFine,
+    SwDensity, SwDetune, SwMix, SwStereo, SwDrift, SwRetrigger, SwOctave, SwSemitone, SwFine,
     SwSub, SwSubOctave, SwNoise,
     SwCutoff, SwResonance, SwDrive, SwKeyTrack, SwEnvAmount,
     SwFenvA, SwFenvD, SwFenvS, SwFenvR, SwAenvA, SwAenvD, SwAenvS, SwAenvR, SwVelocity,
     SwVoiceMode, SwGlide,
+    SwConfig, SwSpread, SwRandom, SwFat, SwKeyHp, SwFilterType,
     SwFieldCount
 };
 const char* const kSwFields[SwFieldCount] = {
-    "unison", "detune", "mix", "stereo", "drift", "retrigger", "octave", "semitone", "fine",
+    "density", "detune", "mix", "stereo", "drift", "retrigger", "octave", "semitone", "fine",
     "sub", "sub.octave", "noise",
     "cutoff", "resonance", "drive", "keytrack", "envamount",
     "fenv.attack", "fenv.decay", "fenv.sustain", "fenv.release", "aenv.attack", "aenv.decay", "aenv.sustain", "aenv.release", "velocity",
     "voicemode", "glide",
+    "config", "spread", "random", "fatness", "keyhp", "filter.type",
 };
 
 juce::StringArray shapeNames()
@@ -404,14 +406,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
             p.push_back (std::make_unique<AudioParameterFloat> (sw (f), name, NormalisableRange<float> (0.0f, 1.0f), def,
                              AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
         };
-        p.push_back (std::make_unique<AudioParameterInt> (sw (SwUnison), "Saw Unison", 1, 9, 7));
+        p.push_back (std::make_unique<AudioParameterChoice> (sw (SwConfig), "Saw Config",
+                         enumNames (monolith::supersaw::SawConfig::Count, monolith::supersaw::sawConfigName), 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (sw (SwDensity), "Saw Density", NormalisableRange<float> (1.0f, 16.0f, 0.01f), 7.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return std::abs (v - std::round (v)) < 0.005f ? String (juce::roundToInt (v)) + " saws" : String (v, 2) + " saws"; })));
         p.push_back (std::make_unique<AudioParameterFloat> (sw (SwDetune), "Saw Detune", NormalisableRange<float> (0.0f, 1.0f), 0.35f,
                          AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
                              { return String (juce::roundToInt (v * 100.0f)) + " %  (" + String (monolith::supersaw::detuneCents (v), 1) + " ct)"; })));
         addPct (SwMix, "Saw Mix", 0.6f);
-        addPct (SwStereo, "Saw Stereo", 0.8f);
+        addPct (SwStereo, "Saw Width", 0.8f);
+        addPct (SwSpread, "Saw Spread", 0.5f);
+        addPct (SwRandom, "Saw Random", 0.0f);
+        addPct (SwFat, "Saw Fatness", 0.0f);
+        p.push_back (std::make_unique<SwitchParameter> (sw (SwKeyHp), "Saw Key High-Pass", true));
+        p.push_back (std::make_unique<AudioParameterChoice> (sw (SwFilterType), "Saw Filter Type",
+                         enumNames (monolith::supersaw::SawFilter::Count, monolith::supersaw::sawFilterName), 0));
         addPct (SwDrift, "Saw Drift", 0.15f);
-        p.push_back (std::make_unique<SwitchParameter> (sw (SwRetrigger), "Saw Retrigger", false));
+        p.push_back (std::make_unique<SwitchParameter> (sw (SwRetrigger), "Saw Phase Reset", false));
         p.push_back (std::make_unique<AudioParameterInt> (sw (SwOctave), "Saw Octave", -3, 3, 0));
         p.push_back (std::make_unique<AudioParameterInt> (sw (SwSemitone), "Saw Semitone", -12, 12, 0));
         p.push_back (std::make_unique<AudioParameterFloat> (sw (SwFine), "Saw Fine", NormalisableRange<float> (-50.0f, 50.0f, 0.1f), 0.0f,
@@ -612,6 +624,8 @@ MonolithProcessor::MonolithProcessor()
     pSw.resize (SwFieldCount);
     for (int f = 0; f < SwFieldCount; ++f)
         pSw[(size_t) f] = apvts.getRawParameterValue (swId (kSwFields[f]));
+    sawCustomChanged();
+    presets.onSawCustomLoaded = [this] { sawCustomChanged(); };
     pSwOn = apvts.getRawParameterValue (IDs::swOn);
     pSwVolume = apvts.getRawParameterValue (IDs::swVolume);
     pSwPan = apvts.getRawParameterValue (IDs::swPan);
@@ -780,12 +794,19 @@ monolith::supersaw::SawParams MonolithProcessor::readSaw() const noexcept
 {
     auto v = [this] (int f) { return pSw[(size_t) f]->load(); };
     monolith::supersaw::SawParams p;
-    p.unison = juce::jlimit (1, 9, juce::roundToInt (v (SwUnison)));
+    p.config = static_cast<monolith::supersaw::SawConfig> (juce::jlimit (0, (int) monolith::supersaw::SawConfig::Count - 1, (int) v (SwConfig)));
+    p.density = v (SwDensity);
+    p.spread = v (SwSpread);
+    p.random = v (SwRandom);
+    p.fatness = v (SwFat);
+    p.keyHighPass = v (SwKeyHp) >= 0.5f;
+    p.filterType = static_cast<monolith::supersaw::SawFilter> (juce::jlimit (0, (int) monolith::supersaw::SawFilter::Count - 1, (int) v (SwFilterType)));
+    p.custom = customTable();
     p.detune = v (SwDetune);
     p.mix = v (SwMix);
-    p.stereo = v (SwStereo);
+    p.width = v (SwStereo);
     p.drift = v (SwDrift);
-    p.retrigger = v (SwRetrigger) >= 0.5f;
+    p.phaseReset = v (SwRetrigger) >= 0.5f;
     p.octave = juce::roundToInt (v (SwOctave));
     p.semitone = (float) juce::roundToInt (v (SwSemitone));
     p.fine = v (SwFine);
@@ -803,6 +824,42 @@ monolith::supersaw::SawParams MonolithProcessor::readSaw() const noexcept
     p.voiceMode = static_cast<monolith::supersaw::VoiceMode> (juce::jlimit (0, 2, (int) v (SwVoiceMode)));
     p.glide = v (SwGlide);
     return p;
+}
+
+juce::ValueTree MonolithProcessor::sawCustom()
+{
+    auto t = apvts.state.getOrCreateChildWithName ("SAW_CUSTOM", nullptr);
+    if (! t.hasProperty ("o0"))
+    {
+        const auto d = monolith::supersaw::CustomTable::makeDefault();
+        for (int k = 0; k < monolith::supersaw::kMaxSaws; ++k)
+        {
+            t.setProperty ("o" + juce::String (k), d.offset[(size_t) k], nullptr);
+            t.setProperty ("l" + juce::String (k), d.level[(size_t) k], nullptr);
+        }
+    }
+    return t;
+}
+
+void MonolithProcessor::sawCustomChanged()
+{
+    const auto t = sawCustom();
+    for (int k = 0; k < monolith::supersaw::kMaxSaws; ++k)
+    {
+        customAtoms[(size_t) k].store (juce::jlimit (-1.0f, 1.0f, (float) t.getProperty ("o" + juce::String (k), 0.0f)));
+        customAtoms[(size_t) (monolith::supersaw::kMaxSaws + k)].store (juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("l" + juce::String (k), 0.7f)));
+    }
+}
+
+monolith::supersaw::CustomTable MonolithProcessor::customTable() const noexcept
+{
+    monolith::supersaw::CustomTable t;
+    for (int k = 0; k < monolith::supersaw::kMaxSaws; ++k)
+    {
+        t.offset[(size_t) k] = customAtoms[(size_t) k].load();
+        t.level[(size_t) k] = customAtoms[(size_t) (monolith::supersaw::kMaxSaws + k)].load();
+    }
+    return t;
 }
 
 juce::ValueTree MonolithProcessor::sampleZones()
@@ -1129,6 +1186,11 @@ void MonolithProcessor::controlTick() noexcept
         sp.modMix = matrix.offset (ModDest::SawMix);
         sp.modCutoffSemis = matrix.offset (ModDest::SawCutoff);
         sp.modPitchSemis = matrix.offset (ModDest::SawPitch);
+        sp.modWidth = matrix.offset (ModDest::SawWidth);
+        sp.modDensity = matrix.offset (ModDest::SawDensity);
+        sp.modPan = matrix.offset (ModDest::SawPan);
+        sp.modRandom = matrix.offset (ModDest::SawRandom);
+        sp.modSpread = matrix.offset (ModDest::SawSpread);
         supersaw.setParams (sp);
         swSpectral.setParameters (readSpectral (swSpecP, 0.0f, 0.0f));
         swModGainPrev = swModGain;
@@ -1436,6 +1498,7 @@ void MonolithProcessor::setStateInformation (const void* data, int sizeInBytes)
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             currentProgram.store (juce::jlimit (0, getNumPrograms() - 1, (int) apvts.state.getProperty ("program", 0)));
             rebuildSampleSynth();   // loads the project's samples in the background (by path, else by hash)
+            sawCustomChanged();
         }
 }
 

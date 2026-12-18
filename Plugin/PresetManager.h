@@ -11,7 +11,7 @@
 //   Engine One  only Engine One's sound: matter.*, e1.* (body, filter, spectral)
 //   Events      only the Sound Events: event.*, events.*
 //   SampleSynth only the Sample Synth: ss.* and its zones (samples by path + hash)
-//   SuperSaw    only the SuperSaw: sw.* (oscillators, filter, envelopes, spectral)
+//   SuperSaw    only the SuperSaw: sw.* (oscillators, filter, envelopes, spectral) and its Custom table
 //
 // The Sample Synth's zones are a ValueTree (SAMPLE_SYNTH), saved with Patch and
 // SampleSynth presets. A preset without zones (all factory presets) leaves the
@@ -72,6 +72,7 @@ public:
 
     // Called after a preset replaced the Sample Synth's zones (message thread).
     std::function<void()> onSampleZonesLoaded;
+    std::function<void()> onSawCustomLoaded;   // a preset brought a SuperSaw Custom table
 
 private:
     void setCurrentName (const juce::String& name);

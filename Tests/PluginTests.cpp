@@ -1109,7 +1109,11 @@ static void testSuperSawThroughPlugin()
     // Settings are saved with the project.
     {
         MonolithProcessor p;
-        setParam (p, MonolithProcessor::swId ("unison").toRawUTF8(), 3.0f);
+        setParam (p, MonolithProcessor::swId ("density").toRawUTF8(), 3.5f);
+        setParam (p, MonolithProcessor::swId ("config").toRawUTF8(), 5.0f);   // Custom
+        auto t = p.sawCustom();
+        t.setProperty ("o2", -0.75f, nullptr);
+        p.sawCustomChanged();
         setParam (p, MonolithProcessor::swId ("voicemode").toRawUTF8(), 2.0f);
         setParam (p, IDs::swVolume, -9.0f);
         MemoryBlock state;
@@ -1117,8 +1121,25 @@ static void testSuperSawThroughPlugin()
         MonolithProcessor q;
         q.setStateInformation (state.getData(), (int) state.getSize());
         auto v = [&q] (const String& id) { return q.apvts.getRawParameterValue (id)->load(); };
-        CHECK ((int) v (MonolithProcessor::swId ("unison")) == 3 && (int) v (MonolithProcessor::swId ("voicemode")) == 2
-                   && std::fabs (v (IDs::swVolume) + 9.0f) < 0.05f, "SuperSaw settings are saved with the project");
+        CHECK (std::fabs (v (MonolithProcessor::swId ("density")) - 3.5f) < 0.01f && (int) v (MonolithProcessor::swId ("voicemode")) == 2
+                   && (int) v (MonolithProcessor::swId ("config")) == 5 && std::fabs (v (IDs::swVolume) + 9.0f) < 0.05f,
+               "SuperSaw settings are saved with the project");
+        CHECK (std::fabs (q.customTable().offset[2] + 0.75f) < 1.0e-5f, "the Custom table is saved with the project");
+
+        // ... and with a SuperSaw preset.
+        const auto file = File::getSpecialLocation (File::tempDirectory).getChildFile ("monolith_custom_test");
+        file.deleteRecursively();
+        q.presets.setUserFolder (file);
+        CHECK (q.presets.save ("Custom Test", "Test", PresetScope::SuperSaw, true).wasOk(), "a SuperSaw preset saves");
+        auto t2 = q.sawCustom();
+        t2.setProperty ("o2", 0.3f, nullptr);
+        q.sawCustomChanged();
+        q.presets.refresh();
+        bool loaded = false;
+        for (int i = 0; i < q.presets.presets().size(); ++i)
+            if (q.presets.presets()[i].name == "Custom Test") loaded = q.presets.load (i);
+        CHECK (loaded && std::fabs (q.customTable().offset[2] + 0.75f) < 1.0e-5f, "loading it brings the Custom table back");
+        file.deleteRecursively();
     }
     // A SuperSaw preset changes only the SuperSaw.
     {

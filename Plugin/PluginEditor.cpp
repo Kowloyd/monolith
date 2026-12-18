@@ -78,9 +78,9 @@ StringArray swIds (std::initializer_list<const char*> fields)
 std::vector<EditPanel::Section> sawSections()
 {
     return {
-        { "OSC",       swIds ({ "unison", "detune", "mix", "stereo", "drift", "retrigger", "octave", "semitone", "fine",
-                                "sub", "sub.octave", "noise" }) },
-        { "FILTER",    swIds ({ "cutoff", "resonance", "drive", "keytrack", "envamount" }) },
+        { "OSC",       swIds ({ "config", "density", "detune", "spread", "mix", "stereo", "random", "drift", "retrigger" }) },
+        { "TONE",      swIds ({ "octave", "semitone", "fine", "fatness", "sub", "sub.octave", "noise", "keyhp" }) },
+        { "FILTER",    swIds ({ "filter.type", "cutoff", "resonance", "drive", "keytrack", "envamount" }) },
         { "ENVELOPES", swIds ({ "fenv.attack", "fenv.decay", "fenv.sustain", "fenv.release",
                                 "aenv.attack", "aenv.decay", "aenv.sustain", "aenv.release", "velocity" }) },
         { "VOICES",    swIds ({ "voicemode", "glide" }) },

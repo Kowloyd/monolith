@@ -39,6 +39,7 @@ enum class ModDest : int
     SsCutoff, SsPitch, SsStart, SsVolume,   // Sample Synth
     SsMorph, SsSpeed,                       // Sample Synth TRANSFORM (append only)
     SawDetune, SawMix, SawCutoff, SawPitch, SawVolume,   // SuperSaw
+    SawWidth, SawDensity, SawPan, SawRandom, SawSpread,  // SuperSaw (Phase 6b)
     Count
 };
 
@@ -97,6 +98,11 @@ inline const char* modDestName (ModDest d) noexcept
         case ModDest::SawCutoff:    return "Saw Cutoff";
         case ModDest::SawPitch:     return "Saw Pitch";
         case ModDest::SawVolume:    return "Saw Volume";
+        case ModDest::SawWidth:     return "Saw Width";
+        case ModDest::SawDensity:   return "Saw Density";
+        case ModDest::SawPan:       return "Saw Pan";
+        case ModDest::SawRandom:    return "Saw Random / Phase";
+        case ModDest::SawSpread:    return "Saw Spread";
         case ModDest::Count:        break;
     }
     return "";
@@ -122,6 +128,11 @@ inline float modDestRange (ModDest d) noexcept
         case ModDest::SawCutoff:    return 60.0f;  // +-5 octaves
         case ModDest::SawPitch:     return 24.0f;  // semitones
         case ModDest::SawVolume:    return 24.0f;  // dB
+        case ModDest::SawWidth:
+        case ModDest::SawPan:
+        case ModDest::SawRandom:
+        case ModDest::SawSpread:    return 1.0f;   // whole range
+        case ModDest::SawDensity:   return 15.0f;  // saws
         case ModDest::E1AnPw:       return 0.45f;   // pulse width
         case ModDest::E1Size:       return 24.0f;   // +-2 octaves of pitch
         case ModDest::E1SpecShift:

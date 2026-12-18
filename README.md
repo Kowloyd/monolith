@@ -277,30 +277,35 @@ Stretch koristi **Signalsmith Stretch** (MIT licenca, u `ThirdParty/`); ostalo j
 
 ## SUPERSAW (Faza 6)
 
-Kartica **SUPERSAW**. Lijevo je prikaz unisona: svaki stubić je jedna pila (položaj = detune, visina = glasnoća),
-tačke ispod pokazuju gdje je koja pila u stereu.
+Kartica **SUPERSAW**. Lijevo je prikaz unisona iz stvarnih vrijednosti engine-a: svaki stubić je jedna pila
+(položaj = detune, visina = glasnoća), tačke ispod pokazuju gdje je koja pila u stereu.
 
-- **OSC**: UNISON (1–9 pila po glasu), DETUNE (kriva: fino pri malim vrijednostima, ±100 centi na kraju),
-  MIX (centralna pila prema spoljnim), STEREO (parovi pila lijevo/desno), DRIFT (spori nasumični pomak do 6 centi),
-  OCTAVE / SEMITONE / FINE, SUB (kvadrat 1 ili 2 oktave niže), NOISE, RETRIGGER (sve pile kreću od faze 0 — "udarac";
-  inače svaka kreće od nasumične faze).
-- **VOICES**: Poly (16 glasova), Mono (envelope kreće iznova na svaku notu), Legato (envelope teče dalje dok se
-  note preklapaju); GLIDE klizi između nota. Kad pustiš gornju notu u Mono/Legato, vraća se na onu koju još držiš.
-- **FILTER / AMP**: 4-polni ladder low-pass (rezonanca do granice samooscilovanja), DRIVE, KEY TRACK, ENV AMOUNT,
-  VELOCITY; filter envelope i amp envelope (ADSR).
+- **OSC — raspored pila**
+  - CONFIG: *Classic* (gušće oko centra, jača centralna pila), *Wide* (širi detune, puni stereo), *Dense* (uzak detune,
+    mnogo pila: "zid"), *Asymmetric* (više pila iznad nego ispod), *Experimental* (pozicije iz seed-a; SPREAD = koliko
+    nasumično), *Custom* (tvoja tabela: u prikazu vučeš stubić lijevo/desno za detune, gore/dolje za glasnoću).
+  - DENSITY 1–16 pila, i sa decimalama: nova pila se uključuje postepeno, bez klikova.
+  - DETUNE (do ±100 centi na krajevima), SPREAD (oblik krive: od linearne do skupljene oko centra), MIX (centar prema
+    ostalima), WIDTH (stereo), RANDOM (nasumična faza i detune po noti), DRIFT, PHASE RESET (sve pile kreću od iste faze).
+- **TONE**: OCTAVE / SEMITONE / FINE, FATNESS (pila oktavu niže + blago zasićenje), SUB (kvadrat 1 ili 2 oktave niže),
+  NOISE, GLIDE, VOICES (Poly 16 / Mono / Legato), KEY HIGH-PASS (high-pass na pilama koji prati tipku: čist bas).
+- **FILTER / AMP**: LP 24, LP 12, HP 12, HP 24, BP 12, BP 24; rezonanca, DRIVE, KEY TRACK, ENV AMOUNT, VELOCITY;
+  filter envelope i amp envelope (ADSR).
 - **SPECTRAL**: sopstveni spektralni modul sa ON/OFF. U mikseru SuperSaw ima svoj kanal i izlaz "SuperSaw Out".
-- **MIDI TO**: nove opcije *SuperSaw*, *Engine One + SuperSaw* i *All Three Engines*.
-- MOD destinacije: **Saw Detune, Saw Mix, Saw Cutoff, Saw Pitch, Saw Volume**.
-- Preseti: opseg **SuperSaw** (čuva samo SuperSaw); fabrički: Supersaw Lead, Hyper Wall, Saw Pluck, Glide Lead,
-  Bells Over Saws (sloj sa Engine One), Unison Bass, Retrigger Stab.
+- **MIDI TO**: *SuperSaw*, *Engine One + SuperSaw*, *All Three Engines*.
+- MOD destinacije: Saw Detune, Mix, Cutoff, Pitch, Volume, Width, Density, Pan, Random / Phase, Spread.
+- Preseti: opseg **SuperSaw** (čuva i Custom tabelu); fabrički: Supersaw Lead, Hyper Wall (Dense 16), Saw Pluck,
+  Glide Lead (Asymmetric), Bells Over Saws (Wide, sloj sa Engine One), Unison Bass, Retrigger Stab.
 
-Kvalitet zvuka: pile su frekvencijski ograničene (minBLEP, kao oscilatori analogne sekcije); filter u glasu je
-linearan, pa ne pravi alias; DRIVE radi na zbiru glasova sa 4× oversampling-om. Glasnoća ostaje ista kad mijenjaš
-UNISON, DETUNE ili MIX (mijenja se boja, ne nivo).
+Kvalitet zvuka: pile su frekvencijski ograničene (minBLEP); svi filteri u glasu su linearni, pa ne prave alias;
+DRIVE i FATNESS zasićenje rade na zbiru glasova sa 4× oversampling-om. (Plan je tražio zasićenje *prije* filtera;
+prije linearnog filtera ono bi po glasu pravilo alias ili tražilo 32 oversampling kanala, pa je postavljeno poslije.)
+Glasnoća ostaje ista kad mijenjaš DENSITY, DETUNE ili MIX (mijenja se boja, ne nivo).
 
-Provjereno testovima: alias proizvodi ispod −80 dB (pila od 2 kHz kroz cijeli glas), sa DRIVE 50 % ispod −60 dB;
-A4 = 440 Hz tačno; glasnoća u granicama 1,5 dB za 1–9 pila; STEREO 0 = mono, 1 = širok i uravnotežen;
-glide, mono, legato i povratak na držanu notu; 16 glasova × 9 pila bez alokacije memorije, oko 6 % jednog jezgra.
+Provjereno testovima: alias ispod −80 dB (pila 2 kHz), sa DRIVE 50 % ispod −60 dB; A4 = 440 Hz; glasnoća u 1,5 dB
+za 1–16 pila; svih 6 konfiguracija normalizovano; DENSITY 4,999 → 5,001 bez čujne promjene, prelaz 1 → 16 bez
+klikova; LP/HP/BP rade kako treba; PHASE RESET, RANDOM, FATNESS; mono / legato / glide; akord od 8 nota u Dense sa
+16 pila: oko 6 % jednog jezgra (cilj iz plana: ispod 10 %); 16 × 16 pila bez alokacije memorije.
 
 ## MPE
 
