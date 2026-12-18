@@ -317,9 +317,9 @@ kanali 2–16 nose po jednu notu.
 
 ## Napomene
 
-- Poznato: ladder filter analogne sekcije (Engine One) ima zasićenje unutar filtera, koje na visokim notama pravi
-  alias (izmjereno oko −45 dB za pilu od 2 kHz na punom nivou). Ispravka je spremna u jezgru (4× oversampling,
-  `Core/.../Oversampling.h`, provjereno na −82 dB), ali još nije uključena jer malo mijenja zvuk postojećih preseta.
+- Analogna sekcija (od 0.12.1): zasićenje miksera, drive i ladder filter rade sa 4× oversampling-om. Alias pile od
+  2 kHz kroz cijeli glas: −79 dB (ranije oko −45 dB), sa DRIVE 50 % −58 dB. Zvuk preseta se malo mijenja, i to samo
+  na visokim notama (nestaju neharmonični tonovi). 16 analognih glasova troši oko 16 % jednog jezgra.
 - Licence: za ličnu upotrebu sve je besplatno (JUCE pod AGPLv3, VST3 SDK pod MIT, Signalsmith Stretch i
   Signalsmith Linear pod MIT; tekstovi licenci su u `ThirdParty/`). Ako MONOLITH
   ikad daješ drugima, prvo treba ponovo pregledati licence.

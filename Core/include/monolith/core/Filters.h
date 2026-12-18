@@ -89,7 +89,7 @@ struct LadderSection
         const float S = beta * (G2 * G * s[0] + G2 * s[1] + G * s[2] + s[3]);
         // Partial pass-band compensation: a ladder loses low end as resonance rises.
         float u = (x * (1.0f + 0.5f * k) - k * S) / (1.0f + k * G4);
-        u = std::tanh (u);
+        u = fastTanh (u);
 
         float in = u;
         for (int i = 0; i < 4; ++i)

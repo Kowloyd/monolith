@@ -489,7 +489,7 @@ void SuperSawEngine::process (StereoView out) noexcept
     const float dg = dbToGain (24.0f * d);
     const float wet = std::min (1.0f, 20.0f * d);          // crossfade in over the first 5 %
     const float norm = 1.0f / std::sqrt (dg);               // keeps the level roughly in place
-    auto shape = [dg, wet, norm] (float v) noexcept { return v + wet * (std::tanh (dg * v) * norm - v); };
+    auto shape = [dg, wet, norm] (float v) noexcept { return v + wet * (fastTanh (dg * v) * norm - v); };
 
     for (int pos = 0; pos < out.numSamples; pos += SawVoice::kSubBlock)
     {

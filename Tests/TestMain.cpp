@@ -1354,6 +1354,42 @@ static void testAnalogTuningThroughVoice()
     }
 }
 
+static void testAnalogAliasThroughVoice()
+{
+    // The whole voice (mixer saturation, drive, ladder) at 4x: a 2 kHz saw stays clean.
+    for (const float drive : { 0.0f, 0.5f })
+    {
+        AnalogEngine e;
+        e.prepare (48000.0f);
+        auto p = cleanAnalog();
+        p.osc1.fine = 24.4f;   // note 95 + 24.4 cents = 2003 Hz
+        p.drive = drive;
+        e.setParams (p);
+        e.noteOn (95, 1.0f);
+        const auto x = runAnalog (e, 75000);
+        const double a = worstAliasDb (x, midiNoteToHz (95.244f), 48000.0);
+        std::printf ("    analog voice, drive %.0f %%: alias %.1f dB\n", 100.0 * drive, a);
+        CHECK (a < (drive > 0.0f ? -55.0 : -75.0), "analog voice, drive %.0f %%: alias %.1f dB (below %d dB)",
+               100.0 * drive, a, drive > 0.0f ? -55 : -75);
+    }
+    // Cost: 16 voices with saw + pulse + sub.
+    AnalogEngine e;
+    e.prepare (48000.0f);
+    auto p = cleanAnalog();
+    p.osc1.waves = { true, false, true };
+    p.osc2.level = 0.7f;
+    p.subLevel = 0.5f;
+    p.cutoffHz = 3000.0f;
+    p.drive = 0.3f;
+    e.setParams (p);
+    for (int k = 0; k < 16; ++k) e.noteOn (40 + 2 * k, 0.9f);
+    const auto t0 = std::chrono::steady_clock::now();
+    runAnalog (e, 48000 * 2);
+    const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    std::printf ("    analog 16 voices (4x oversampled): %.1f %% of one core\n", 100.0 * secs / 2.0);
+    CHECK (secs < 2.0, "16 analog voices run faster than real time (%.2f s for 2 s)", secs);
+}
+
 static void testAnalogDriftBounded()
 {
     AnalogParams p = cleanAnalog();
@@ -2216,6 +2252,21 @@ static void testSawAlias()
     CHECK (ad < -60.0, "with drive 50 %% (4x oversampled): alias %.1f dB (below -60 dB)", ad);
 }
 
+static void testFastTanh()
+{
+    double worst = 0.0;
+    float prev = -2.0f;
+    bool monotonic = true;
+    for (float x = -20.0f; x <= 20.0f; x += 1.0e-3f)
+    {
+        const float y = fastTanh (x);
+        worst = std::max (worst, std::fabs ((double) y - std::tanh ((double) x)));
+        monotonic = monotonic && y >= prev;
+        prev = y;
+    }
+    CHECK (worst < 1.5e-4 && monotonic, "fastTanh: within 1.5e-4 of tanh and monotonic (max error %.2e)", worst);
+}
+
 static void testOversampler4x()
 {
     // Pass band flat to 20 kHz, unity at DC, and a saturating ladder at 4x stays clean.
@@ -2407,6 +2458,7 @@ int main()
         { "analog: plays and ends",                   testAnalogPlaysAndEnds },
         { "analog: tuning through the voice",         testAnalogTuningThroughVoice },
         { "analog: drift wanders within 10 cents",    testAnalogDriftBounded },
+        { "analog: no aliasing through the voice",    testAnalogAliasThroughVoice },
         { "analog: ladder filter",                    testAnalogFilter },
         { "analog: hard sync locks to Osc 1",         testAnalogSyncLocksToOsc1 },
         { "analog: random patches, no allocation",    testAnalogStressAndAllocation },
@@ -2434,6 +2486,7 @@ int main()
         { "supersaw: constant level, exact pitch",    testSawLevelAndPitch },
         { "supersaw: no aliasing",                    testSawAlias },
         { "oversampler 4x",                           testOversampler4x },
+        { "fast tanh",                                testFastTanh },
         { "supersaw: stereo spread",                  testSawStereo },
         { "supersaw: mono, legato, glide",            testSawMonoLegatoGlide },
         { "supersaw: polyphony, real time, cost",     testSawPolyRealtime },

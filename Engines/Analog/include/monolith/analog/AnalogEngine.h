@@ -5,6 +5,7 @@
 //   + sub (square 1 or 2 octaves under Osc 1) + noise (white / pink)
 //   -> mixer with gentle saturation
 //   -> 4-pole ladder low-pass (resonance, drive, key tracking, envelope)
+//   (saturation, drive and ladder run 4x oversampled: their nonlinearities add no aliasing)
 //   -> amplifier (ADSR)
 // Poly-Mod: Osc 2 and the filter envelope modulate Osc 1 pitch and pulse width,
 // Osc 2 also the cutoff (audio rate).
@@ -25,6 +26,7 @@
 #include "monolith/core/Filters.h"
 #include "monolith/core/Modulation.h"
 #include "monolith/core/Oscillators.h"
+#include "monolith/core/Oversampling.h"
 #include "monolith/core/Random.h"
 #include "monolith/core/Types.h"
 
@@ -116,6 +118,7 @@ private:
     float sampleRate = 48000.0f;
     CemOscillator osc1, osc2, sub;
     LadderSection ladder;
+    Oversampler4x oversampler;
     ModEnvelope ampEnv, filterEnv;
     PinkNoise pink;
     Pcg32 rng { 1 };

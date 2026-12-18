@@ -42,6 +42,7 @@ void AnalogVoice::start (int newNote, float newVelocity, int newGroup, const Ana
     ampEnv.gate (true);
     filterEnv.gate (true);
     ladder.reset();
+    oversampler.reset();
     pink = {};
 
     // Phase: reset at note-on, or free running (a random start, as if the oscillator never stopped).
@@ -110,8 +111,9 @@ void AnalogVoice::render (float* out, int n, const AnalogParams& p, float global
     const float cutoffBase = p.cutoffHz * std::exp2 (cutoffSemis / 12.0f);
     const float nyq = 0.45f * sampleRate;
     const bool audioRateCutoff = std::fabs (p.pmOsc2ToCutoff) > 0.0f;
+    const float osRate = 4.0f * sampleRate;   // the ladder runs at 4x
     if (! audioRateCutoff)
-        ladder.set (std::tan (kPi * clampf (cutoffBase, 20.0f, nyq) / sampleRate), p.resonance);
+        ladder.set (std::tan (kPi * clampf (cutoffBase, 20.0f, nyq) / osRate), p.resonance);
 
     const float driveGain = dbToGain (24.0f * clampf (p.drive, 0.0f, 1.0f));
     const float driveNorm = 1.0f / std::sqrt (driveGain);
@@ -137,18 +139,22 @@ void AnalogVoice::render (float* out, int n, const AnalogParams& p, float global
         if (p.noiseLevel > 0.0f)
             noise = p.pinkNoise ? 3.0f * pink.next (rng) : rng.nextBipolar();
 
-        float mix = o1 * p.osc1.level + o2 * p.osc2.level + s * p.subLevel + noise * p.noiseLevel;
-        mix = std::tanh (0.6f * mix) / 0.6f;   // gentle mixer saturation
-
-        if (driveGain > 1.001f)
-            mix = std::tanh (driveGain * mix) * driveNorm;
+        const float mix = o1 * p.osc1.level + o2 * p.osc2.level + s * p.subLevel + noise * p.noiseLevel;
 
         if (audioRateCutoff)
         {
             const float fc = clampf (cutoffBase * std::exp2 (4.0f * p.pmOsc2ToCutoff * o2), 20.0f, nyq);
-            ladder.set (std::tan (kPi * fc / sampleRate), p.resonance);
+            ladder.set (std::tan (kPi * fc / osRate), p.resonance);
         }
-        const float y = ladder.tick (0.7f * mix);
+        // Mixer saturation -> drive -> ladder, 4x oversampled.
+        const bool drive = driveGain > 1.001f;
+        const float y = oversampler.process (mix, [&] (float u) noexcept
+        {
+            u = fastTanh (0.6f * u) / 0.6f;   // gentle mixer saturation
+            if (drive)
+                u = fastTanh (driveGain * u) * driveNorm;
+            return ladder.tick (0.7f * u);
+        });
 
         a += ampStep;
         float g = a * velGain;
