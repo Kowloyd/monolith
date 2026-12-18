@@ -117,3 +117,23 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
         juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
         juce::juce_recommended_config_flags)
 endif ()
+
+# Showreel: short sections of every engine through the full plugin, on one timeline.
+if (MONOLITH_BUILD_PLUGIN_TESTS)
+    juce_add_console_app (showreel PRODUCT_NAME "showreel")
+    target_sources (showreel PRIVATE
+        ../Tools/showreel/main.cpp
+        PluginProcessor.cpp
+        PluginEditor.cpp
+        Widgets.cpp
+        MonolithLookAndFeel.cpp
+        PresetManager.cpp
+        SampleLibrary.cpp
+        SampleSynthPage.cpp)
+    target_include_directories (showreel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions (showreel PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries (showreel PRIVATE
+        monolith::matter monolith::events monolith::analog monolith::sample monolith_assets
+        juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
+        juce::juce_recommended_config_flags)
+endif ()

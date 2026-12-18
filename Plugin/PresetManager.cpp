@@ -41,7 +41,7 @@ const std::vector<FactoryPreset>& factory()
         { "Glass Shimmer", "Spectral", PresetScope::Patch, {
             { "matter.materialA", 3 }, { "matter.materialB", 0 }, { "matter.hardness", 0.5f },
             { "e1.spec.on", 1 }, { "e1.spec.shift", 12.0f }, { "e1.spec.blur", 0.7f }, { "e1.spec.contrast", 0.2f },
-            { "e1.spec.mix", 0.6f }, { "mix.e1.volume", 3.0f },
+            { "e1.spec.mix", 0.6f }, { "mix.e1.volume", 6.0f },
             { "mod.lfo2.rate", 0.12f },
             { "mod.slot1.source", 2 }, { "mod.slot1.dest", 13 }, { "mod.slot1.amount", 0.125f } } },
 
