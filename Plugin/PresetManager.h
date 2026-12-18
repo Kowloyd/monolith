@@ -11,6 +11,7 @@
 //   Engine One  only Engine One's sound: matter.*, e1.* (body, filter, spectral)
 //   Events      only the Sound Events: event.*, events.*
 //   SampleSynth only the Sample Synth: ss.* and its zones (samples by path + hash)
+//   SuperSaw    only the SuperSaw: sw.* (oscillators, filter, envelopes, spectral)
 //
 // The Sample Synth's zones are a ValueTree (SAMPLE_SYNTH), saved with Patch and
 // SampleSynth presets. A preset without zones (all factory presets) leaves the
@@ -22,7 +23,7 @@
 //
 // Factory presets live in the code; user presets are XML files (.monolith) in
 // Documents/MONOLITH/Presets. Factory patch presets are also the host's programs.
-enum class PresetScope { Patch = 0, EngineOne, Events, SampleSynth };
+enum class PresetScope { Patch = 0, EngineOne, Events, SampleSynth, SuperSaw };
 
 struct PresetInfo
 {

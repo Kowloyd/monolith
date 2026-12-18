@@ -25,7 +25,9 @@ struct FactoryPreset
 //  sources    1 LFO1 2 LFO2 3 ModEnv 4 Velocity 5 Note 6 ModWheel 7 Aftertouch 8 Expression 9 Random
 //  dests      1 Cutoff 2 Reso 3 Drive 4 Morph 5 Damping 6 Size 7 Position 8 E1Vol 9 E1Pan 10 EvVol
 //             11 LFO1Rate 12 LFO2Rate 13 E1SpecShift 14 E1SpecBlur 15 EvSpecShift 16 EvSpecBlur
-//             17 E1AnCutoff 18 E1AnPw 19 E1Osc2Pitch
+//             17 E1AnCutoff 18 E1AnPw 19 E1Osc2Pitch 20 SsCutoff 21 SsPitch 22 SsStart 23 SsVolume
+//             24 SsMorph 25 SsSpeed 26 SawDetune 27 SawMix 28 SawCutoff 29 SawPitch 30 SawVolume
+//  play mode  0 Engine One 1 Sound Events 2 Sample Synth 3 E1+Sample 4 SuperSaw 5 E1+SuperSaw 6 All Three
 //  generator  0 Impact 1 Boom 2 Riser
 const std::vector<FactoryPreset>& factory()
 {
@@ -125,6 +127,36 @@ const std::vector<FactoryPreset>& factory()
             { "e1.an.cutoff", 1200.0f }, { "e1.an.envamount", 0.4f }, { "e1.an.level", -4.0f },
             { "e1.an.aenv.attack", 0.3f }, { "e1.an.aenv.release", 1.0f } } },
 
+        // SuperSaw (Phase 6). New patches go after the older ones: host program numbers stay.
+        { "Supersaw Lead", "SuperSaw", PresetScope::Patch, {
+            { "global.mode", 4 }, { "sw.unison", 7 }, { "sw.detune", 0.45f }, { "sw.mix", 0.65f }, { "sw.stereo", 0.9f },
+            { "sw.cutoff", 9000.0f }, { "sw.resonance", 0.15f }, { "sw.drive", 0.15f },
+            { "sw.aenv.attack", 0.005f }, { "sw.aenv.decay", 0.3f }, { "sw.aenv.sustain", 0.85f }, { "sw.aenv.release", 0.35f } } },
+
+        { "Hyper Wall", "SuperSaw", PresetScope::Patch, {
+            { "global.mode", 4 }, { "sw.unison", 9 }, { "sw.detune", 0.6f }, { "sw.mix", 0.8f }, { "sw.stereo", 1.0f },
+            { "sw.drift", 0.3f }, { "sw.sub", 0.3f }, { "sw.cutoff", 2500.0f }, { "sw.envamount", 0.25f },
+            { "sw.fenv.attack", 1.5f }, { "sw.fenv.decay", 3.0f }, { "sw.fenv.sustain", 0.4f }, { "sw.fenv.release", 2.0f },
+            { "sw.aenv.attack", 1.2f }, { "sw.aenv.decay", 2.0f }, { "sw.aenv.sustain", 0.9f }, { "sw.aenv.release", 3.0f },
+            { "sw.spec.on", 1 }, { "sw.spec.blur", 0.35f }, { "sw.spec.mix", 0.3f }, { "mix.sw.volume", -4.0f },
+            { "mod.lfo2.rate", 0.1f }, { "mod.slot1.source", 2 }, { "mod.slot1.dest", 28 }, { "mod.slot1.amount", 0.15f } } },
+
+        { "Saw Pluck", "SuperSaw", PresetScope::Patch, {
+            { "global.mode", 4 }, { "sw.unison", 5 }, { "sw.detune", 0.3f }, { "sw.mix", 0.5f },
+            { "sw.cutoff", 400.0f }, { "sw.resonance", 0.3f }, { "sw.envamount", 0.55f }, { "sw.velocity", 0.7f },
+            { "sw.fenv.attack", 0.0f }, { "sw.fenv.decay", 0.35f }, { "sw.fenv.sustain", 0.0f }, { "sw.fenv.release", 0.3f },
+            { "sw.aenv.attack", 0.001f }, { "sw.aenv.decay", 0.5f }, { "sw.aenv.sustain", 0.0f }, { "sw.aenv.release", 0.4f } } },
+
+        { "Glide Lead", "SuperSaw", PresetScope::Patch, {
+            { "global.mode", 4 }, { "sw.voicemode", 2 }, { "sw.glide", 0.12f }, { "sw.unison", 7 }, { "sw.detune", 0.3f },
+            { "sw.sub", 0.4f }, { "sw.cutoff", 5000.0f }, { "sw.resonance", 0.25f }, { "sw.drive", 0.3f },
+            { "mod.slot1.source", 6 }, { "mod.slot1.dest", 28 }, { "mod.slot1.amount", 0.3f } } },
+
+        { "Bells Over Saws", "Layer", PresetScope::Patch, {
+            { "global.mode", 5 }, { "matter.materialA", 8 }, { "matter.hardness", 0.8f },
+            { "sw.unison", 7 }, { "sw.detune", 0.4f }, { "sw.cutoff", 3000.0f },
+            { "sw.aenv.attack", 0.6f }, { "sw.aenv.release", 1.5f }, { "mix.sw.volume", -6.0f } } },
+
         // Engine One only
         { "Analog Bass", "Engine One", PresetScope::EngineOne, {
             { "e1.source", 1 }, { "e1.an.osc1.octave", 1 }, { "e1.an.osc2.octave", 1 }, { "e1.an.sub", 0.6f },
@@ -139,6 +171,18 @@ const std::vector<FactoryPreset>& factory()
         { "Rubber Thud", "Engine One", PresetScope::EngineOne, {
             { "matter.materialA", 7 }, { "matter.shape", 4 }, { "matter.size", -12.0f }, { "matter.hardness", 0.3f },
             { "e1.filter.type", 2 }, { "e1.filter.cutoff", 1500.0f } } },
+
+        // SuperSaw only
+        { "Unison Bass", "SuperSaw", PresetScope::SuperSaw, {
+            { "sw.octave", -1 }, { "sw.voicemode", 1 }, { "sw.unison", 5 }, { "sw.detune", 0.2f }, { "sw.mix", 0.4f },
+            { "sw.stereo", 0.3f }, { "sw.sub", 0.7f }, { "sw.cutoff", 600.0f }, { "sw.resonance", 0.2f }, { "sw.envamount", 0.35f },
+            { "sw.fenv.decay", 0.4f }, { "sw.fenv.sustain", 0.2f },
+            { "sw.aenv.attack", 0.002f }, { "sw.aenv.decay", 0.3f }, { "sw.aenv.sustain", 0.8f }, { "sw.aenv.release", 0.15f } } },
+
+        { "Retrigger Stab", "SuperSaw", PresetScope::SuperSaw, {
+            { "sw.retrigger", 1 }, { "sw.unison", 9 }, { "sw.detune", 0.5f }, { "sw.cutoff", 1800.0f }, { "sw.envamount", 0.4f },
+            { "sw.fenv.decay", 0.25f }, { "sw.fenv.sustain", 0.1f },
+            { "sw.aenv.attack", 0.001f }, { "sw.aenv.decay", 0.35f }, { "sw.aenv.sustain", 0.0f }, { "sw.aenv.release", 0.25f } } },
 
         // Sound Events only
         { "Glass Impact", "Sound Events", PresetScope::Events, {
@@ -163,6 +207,7 @@ PresetScope scopeFromTag (const String& tag)
     if (tag == "engine1") return PresetScope::EngineOne;
     if (tag == "events")  return PresetScope::Events;
     if (tag == "samplesynth") return PresetScope::SampleSynth;
+    if (tag == "supersaw") return PresetScope::SuperSaw;
     return PresetScope::Patch;
 }
 } // namespace
@@ -179,7 +224,8 @@ bool PresetManager::inScope (const String& id, PresetScope scope)
         case PresetScope::EngineOne: return id.startsWith ("matter.") || id.startsWith ("e1.");
         case PresetScope::Events:    return id.startsWith ("event.") || id.startsWith ("events.");
         case PresetScope::SampleSynth: return id.startsWith ("ss.");
-        case PresetScope::Patch:     return id != "mix.e1.output" && id != "mix.ss.output";   // routing belongs to the session
+        case PresetScope::SuperSaw:  return id.startsWith ("sw.");
+        case PresetScope::Patch:     return id != "mix.e1.output" && id != "mix.ss.output" && id != "mix.sw.output";   // routing belongs to the session
     }
     return false;
 }
@@ -191,6 +237,7 @@ String PresetManager::scopeName (PresetScope s)
         case PresetScope::EngineOne: return "Engine One";
         case PresetScope::Events:    return "Sound Events";
         case PresetScope::SampleSynth: return "Sample Synth";
+        case PresetScope::SuperSaw:  return "SuperSaw";
         case PresetScope::Patch:     break;
     }
     return "Patch";
@@ -203,6 +250,7 @@ String PresetManager::scopeTag (PresetScope s)
         case PresetScope::EngineOne: return "engine1";
         case PresetScope::Events:    return "events";
         case PresetScope::SampleSynth: return "samplesynth";
+        case PresetScope::SuperSaw:  return "supersaw";
         case PresetScope::Patch:     break;
     }
     return "patch";

@@ -1,5 +1,5 @@
 // MONOLITH — showreel: short sections through the full plugin, mixed on one timeline.
-// Usage: showreel <out.wav>
+// Usage: showreel <out.wav> [supersaw]   (with "supersaw": only the SuperSaw sections)
 #include "PluginProcessor.h"
 
 #include "monolith/core/Limiter.h"
@@ -95,6 +95,66 @@ int main (int argc, char** argv)
     struct Part { double at; AudioBuffer<float> audio; const char* label; };
     std::vector<Part> parts;
 
+    if (argc > 2 && String (argv[2]) == "supersaw")
+    {
+        auto sawOnly = [] (const String& name)
+        {
+            return [name] (MonolithProcessor& p) { loadPreset (p, name); set (p, IDs::mode, 4.0f); };
+        };
+        // 1. Lead: a rising arpeggio and a held top note.
+        {
+            std::vector<Note> n;
+            const int line[] = { 57, 60, 64, 69, 72, 69, 64, 60, 57, 62, 65, 69, 74, 69, 65, 62 };
+            for (int i = 0; i < 16; ++i) n.push_back ({ i * 0.19, line[i], 100, 0.17 });
+            n.push_back ({ 3.1, 76, 110, 1.6 });
+            parts.push_back ({ 0.0, preset ("Supersaw Lead", n, 5.4), "SuperSaw - Supersaw Lead (7 saws)" });
+        }
+        // 2. Hyper Wall: slow cinematic chords, 9 saws, spectral blur.
+        {
+            std::vector<Note> n;
+            append (n, chord (0.0, { 38, 50, 57, 62, 65 }, 100, 3.6));
+            append (n, chord (3.8, { 34, 46, 53, 58, 62 }, 100, 3.6));
+            parts.push_back ({ 5.6, preset ("Hyper Wall", n, 10.5), "SuperSaw - Hyper Wall (9 saws, filter env, spectral)" });
+        }
+        // 3. Plucks.
+        {
+            std::vector<Note> n;
+            const int roots[] = { 57, 53, 60, 55 };
+            for (int bar = 0; bar < 4; ++bar)
+                for (int k = 0; k < 6; ++k)
+                    append (n, chord (bar * 1.2 + k * 0.2, { roots[bar], roots[bar] + 4 - (bar % 2), roots[bar] + 7 }, 70 + 8 * (k % 3), 0.12));
+            parts.push_back ({ 16.4, preset ("Saw Pluck", n, 5.6), "SuperSaw - Saw Pluck" });
+        }
+        // 4. Legato glide lead: overlapping notes slide.
+        {
+            std::vector<Note> n { { 0.0, 64, 100, 0.9 }, { 0.8, 67, 100, 0.5 }, { 1.2, 72, 100, 0.9 }, { 2.0, 71, 100, 0.4 },
+                                  { 2.3, 69, 100, 0.5 }, { 2.7, 67, 100, 0.6 }, { 3.2, 64, 100, 1.4 } };
+            parts.push_back ({ 22.2, preset ("Glide Lead", n, 5.2), "SuperSaw - Glide Lead (legato, glide)" });
+        }
+        // 5. Mono unison bass.
+        {
+            std::vector<Note> n;
+            const int bass[] = { 33, 33, 45, 33, 36, 36, 48, 36, 31, 31, 43, 31, 29, 41, 29, 40 };
+            for (int i = 0; i < 16; ++i) n.push_back ({ i * 0.25, bass[i], 110, 0.2 });
+            parts.push_back ({ 27.6, render (sawOnly ("Unison Bass"), n, 4.6), "SuperSaw - Unison Bass (mono, sub)" });
+        }
+        // 6. Layer: Engine One bells over a saw pad.
+        {
+            std::vector<Note> n;
+            append (n, chord (0.0, { 48, 55, 60, 64, 67 }, 100, 3.0, 0.03));
+            append (n, chord (3.2, { 45, 52, 57, 60, 64 }, 100, 3.0, 0.03));
+            parts.push_back ({ 32.4, preset ("Bells Over Saws", n, 8.5), "Layer - Bells Over Saws (Engine One + SuperSaw)" });
+        }
+        // 7. Retrigger stabs.
+        {
+            std::vector<Note> n;
+            for (int i = 0; i < 6; ++i) append (n, chord (i * 0.45 + (i >= 3 ? 0.3 : 0.0), { 50, 57, 62, 65 }, 115, 0.15));
+            parts.push_back ({ 41.0, render (sawOnly ("Retrigger Stab"), n, 4.0), "SuperSaw - Retrigger Stab (9 saws, phases reset)" });
+        }
+    }
+    else
+    {
+
     // 1. MATTER: struck steel and glass body.
     {
         std::vector<Note> n { { 0.0, 48, 110, 1.0 }, { 0.7, 55, 90, 1.0 }, { 1.4, 60, 95, 1.0 }, { 2.1, 64, 85, 1.0 } };
@@ -163,6 +223,8 @@ int main (int argc, char** argv)
             set (p, MonolithProcessor::ssId ("filter.cutoff"), 1800.0f);
             set (p, MonolithProcessor::ssId ("filter.resonance"), 0.5f);
         }), n, 5.5), "Sample Synth - fold distortion, 8 bit, ladder filter" });
+    }
+
     }
 
     // Quiet sections are brought up towards about -24 dB RMS (at most +12 dB); loud ones stay as they are.

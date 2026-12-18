@@ -101,6 +101,23 @@ struct LadderSection
         }
         return in;
     }
+
+    // Same filter without the input saturation: exactly linear, so it adds no aliasing.
+    // Keep resonance below self-oscillation (k < 4, i.e. resonance < 0.95).
+    float tickLinear (float x) noexcept
+    {
+        const float G2 = G * G, G4 = G2 * G2;
+        const float S = beta * (G2 * G * s[0] + G2 * s[1] + G * s[2] + s[3]);
+        float in = (x * (1.0f + 0.5f * k) - k * S) / (1.0f + k * G4);
+        for (int i = 0; i < 4; ++i)
+        {
+            const float v = (in - s[i]) * G;
+            const float y = v + s[i];
+            s[i] = y + v;
+            in = y;
+        }
+        return in;
+    }
 };
 
 // Stereo filter for one engine. Call setParameters() once per control block

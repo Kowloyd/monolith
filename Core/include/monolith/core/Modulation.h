@@ -38,6 +38,7 @@ enum class ModDest : int
     E1AnCutoff, E1AnPw, E1AnOsc2Pitch,      // Engine One analog section
     SsCutoff, SsPitch, SsStart, SsVolume,   // Sample Synth
     SsMorph, SsSpeed,                       // Sample Synth TRANSFORM (append only)
+    SawDetune, SawMix, SawCutoff, SawPitch, SawVolume,   // SuperSaw
     Count
 };
 
@@ -91,6 +92,11 @@ inline const char* modDestName (ModDest d) noexcept
         case ModDest::SsVolume:     return "Sample Volume";
         case ModDest::SsMorph:      return "Sample Morph";
         case ModDest::SsSpeed:      return "Sample Stretch Speed";
+        case ModDest::SawDetune:    return "Saw Detune";
+        case ModDest::SawMix:       return "Saw Mix";
+        case ModDest::SawCutoff:    return "Saw Cutoff";
+        case ModDest::SawPitch:     return "Saw Pitch";
+        case ModDest::SawVolume:    return "Saw Volume";
         case ModDest::Count:        break;
     }
     return "";
@@ -111,6 +117,11 @@ inline float modDestRange (ModDest d) noexcept
         case ModDest::SsStart:      return 1.0f;   // whole sample
         case ModDest::SsMorph:      return 1.0f;   // A to B
         case ModDest::SsSpeed:      return 2.0f;   // octaves of speed
+        case ModDest::SawDetune:
+        case ModDest::SawMix:       return 1.0f;   // whole range
+        case ModDest::SawCutoff:    return 60.0f;  // +-5 octaves
+        case ModDest::SawPitch:     return 24.0f;  // semitones
+        case ModDest::SawVolume:    return 24.0f;  // dB
         case ModDest::E1AnPw:       return 0.45f;   // pulse width
         case ModDest::E1Size:       return 24.0f;   // +-2 octaves of pitch
         case ModDest::E1SpecShift:

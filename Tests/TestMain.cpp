@@ -7,6 +7,7 @@
 #include "monolith/core/Modulation.h"
 #include "monolith/core/Spectral.h"
 #include "monolith/core/CemOsc.h"
+#include "monolith/core/Oversampling.h"
 #include "monolith/core/Limiter.h"
 #include "monolith/core/SoftClip.h"
 #include "monolith/events/EventEngine.h"
@@ -15,6 +16,7 @@
 #include "monolith/analog/BodyLink.h"
 #include "monolith/sample/SampleEngine.h"
 #include "monolith/core/SampleFx.h"
+#include "monolith/supersaw/SuperSawEngine.h"
 
 #include <atomic>
 #include <chrono>
@@ -2108,6 +2110,251 @@ static void testTransformRealtime()
     CHECK (secs < 2.0, "8 stretching voices run faster than real time (%.2f s for 2 s)", secs);
 }
 
+// ---------------------------------------------------------------------------
+// SUPERSAW (Phase 6)
+// ---------------------------------------------------------------------------
+namespace sw = monolith::supersaw;
+
+static sw::SawParams openSaw()
+{
+    sw::SawParams p;
+    p.cutoffHz = 20000.0f;
+    p.keyTrack = 0.0f;
+    p.resonance = 0.0f;
+    p.ampEnv = { 0.001f, 0.1f, 1.0f, 0.05f };
+    p.velocity = 0.0f;
+    p.drift = 0.0f;
+    return p;
+}
+
+struct SawRun { std::vector<float> l, r; };
+
+static SawRun runSaw (sw::SuperSawEngine& e, int len, const std::function<void (int)>& at = {})
+{
+    SawRun out { std::vector<float> ((size_t) len, 0.0f), std::vector<float> ((size_t) len, 0.0f) };
+    constexpr int kBlock = 64;
+    for (int pos = 0; pos < len; pos += kBlock)
+    {
+        if (at) { gInAudio = true; at (pos); gInAudio = false; }
+        const int n = std::min (kBlock, len - pos);
+        gInAudio = true;
+        e.process ({ out.l.data() + pos, out.r.data() + pos, n });
+        gInAudio = false;
+    }
+    return out;
+}
+
+static void testSawLayout()
+{
+    for (int u = 1; u <= 9; ++u)
+        for (const float mix : { 0.0f, 0.5f, 1.0f })
+        {
+            const auto l = sw::makeLayout (u, 0.5f, mix, 1.0f);
+            double e = 0.0;
+            for (int i = 0; i < l.count; ++i) e += (double) l.gain[(size_t) i] * l.gain[(size_t) i];
+            CHECK (l.count == u && std::fabs (e - 1.0) < 1.0e-4, "unison %d mix %.1f: power-normalised (%.5f)", u, (double) mix, e);
+        }
+    const auto l = sw::makeLayout (7, 1.0f, 0.6f, 1.0f);
+    float lo = 0.0f, hi = 0.0f, panSum = 0.0f;
+    for (int i = 0; i < l.count; ++i) { lo = std::min (lo, l.cents[(size_t) i]); hi = std::max (hi, l.cents[(size_t) i]); panSum += l.pan[(size_t) i]; }
+    CHECK (l.cents[0] == 0.0f && hi > 90.0f && hi < 110.0f && lo < -90.0f && lo > -110.0f,
+           "7 saws at full detune: centre 0, outer about +-100 cents (%.1f / %.1f)", (double) lo, (double) hi);
+    CHECK (std::fabs (panSum) < 1.0e-4f && l.pan[0] == 0.0f, "pairs split left / right evenly (pan sum %.5f)", (double) panSum);
+    CHECK (sw::detuneCents (0.1f) < 2.0f && sw::detuneCents (0.5f) > 20.0f, "detune curve: fine at small settings (%.2f / %.1f cents)",
+           (double) sw::detuneCents (0.1f), (double) sw::detuneCents (0.5f));
+}
+
+static void testSawLevelAndPitch()
+{
+    // The level stays put whatever UNISON / DETUNE / MIX do.
+    double ref = 0.0;
+    // (Random start phases: at very small detune the saws beat slowly, so the level is
+    // measured over 2 s at settings where the beating averages out.)
+    for (const int u : { 1, 3, 7, 9 })
+        for (const float d : { 0.5f, 1.0f })
+        {
+            sw::SuperSawEngine e;
+            e.prepare (48000.0f);
+            auto p = openSaw();
+            p.unison = u; p.detune = d; p.stereo = 0.0f;
+            e.setParams (p);
+            const auto x = runSaw (e, 48000 * 2, [&] (int pos) { if (pos == 0) e.noteOn (57, 1.0f); });
+            const double r = rms (x.l, 4800, 91000);
+            if (ref == 0.0) ref = r;
+            CHECK (std::fabs (20.0 * std::log10 (r / ref)) < 1.5, "unison %d detune %.1f: level within 1.5 dB (%+.2f dB)",
+                   u, (double) d, 20.0 * std::log10 (r / ref));
+        }
+
+    sw::SuperSawEngine e;
+    e.prepare (48000.0f);
+    auto p = openSaw();
+    p.unison = 1;
+    e.setParams (p);
+    const auto x = runSaw (e, 96000, [&] (int pos) { if (pos == 0) e.noteOn (69, 1.0f); });
+    const double cents = 1200.0 * std::log2 (measureFreq (x.l, 440.0 * 1.0003, 48000.0) / 440.0);
+    CHECK (std::fabs (cents) < 0.5, "A4 sounds at 440 Hz (%.3f cents)", cents);
+}
+
+static void testSawAlias()
+{
+    sw::SuperSawEngine e;
+    e.prepare (48000.0f);
+    auto p = openSaw();
+    p.unison = 1;
+    p.fine = 24.4f;   // note 95 + 24.4 cents = 2003 Hz, off the 48 kHz grid
+    e.setParams (p);
+    const auto x = runSaw (e, 75000, [&] (int pos) { if (pos == 0) e.noteOn (95, 1.0f); });
+    const double a = worstAliasDb (x.l, midiNoteToHz (95.244f), 48000.0);
+    CHECK (a < -80.0, "saw at 2 kHz through the whole voice: alias products %.1f dB (below -80 dB)", a);
+
+    p.drive = 0.5f;
+    e.setParams (p);
+    e.allNotesOff();
+    runSaw (e, 4800);
+    const auto y = runSaw (e, 75000, [&] (int pos) { if (pos == 0) e.noteOn (95, 1.0f); });
+    const double ad = worstAliasDb (y.l, midiNoteToHz (95.244f), 48000.0);
+    CHECK (ad < -60.0, "with drive 50 %% (4x oversampled): alias %.1f dB (below -60 dB)", ad);
+}
+
+static void testOversampler4x()
+{
+    // Pass band flat to 20 kHz, unity at DC, and a saturating ladder at 4x stays clean.
+    for (const double fr : { 1000.0, 18000.0, 20000.0 })
+    {
+        Oversampler4x os;
+        double e = 0.0;
+        for (int i = 0; i < 48000; ++i)
+        {
+            const float y = os.process ((float) std::sin (2.0 * M_PI * fr * i / 48000.0), [] (float u) { return u; });
+            if (i > 1000) e += (double) y * y;
+        }
+        const double db = 10.0 * std::log10 (e / (0.5 * 46999.0));
+        CHECK (std::fabs (db) < 0.05, "4x oversampler pass band at %.0f Hz: %.3f dB", fr, db);
+    }
+    CemOscillator o;
+    o.setSampleRate (48000.0f);
+    LadderSection lad;
+    lad.set (std::tan (kPi * 18000.0f / 192000.0f), 0.0f);
+    Oversampler4x os;
+    std::vector<float> x (75000);
+    float w = 0.0f;
+    for (auto& v : x)
+    {
+        const float s = o.process (2003.0f, { true, false, false }, 0.5f, -1.0f, w);
+        v = os.process (0.7f * s, [&] (float u) { return lad.tick (u); });
+    }
+    const double a = worstAliasDb (x, 2003.0, 48000.0);
+    CHECK (a < -80.0, "saturating ladder at 4x: alias %.1f dB (below -80 dB)", a);
+}
+
+static void testSawStereo()
+{
+    for (const float st : { 0.0f, 1.0f })
+    {
+        sw::SuperSawEngine e;
+        e.prepare (48000.0f);
+        auto p = openSaw();
+        p.stereo = st;
+        p.detune = 0.5f;
+        e.setParams (p);
+        const auto x = runSaw (e, 48000, [&] (int pos) { if (pos == 0) e.noteOn (48, 1.0f); });
+        double lr = 0.0, ll = 0.0, rr = 0.0;
+        for (size_t i = 4800; i < x.l.size(); ++i) { lr += x.l[i] * x.r[i]; ll += x.l[i] * x.l[i]; rr += x.r[i] * x.r[i]; }
+        const double corr = lr / std::sqrt (ll * rr);
+        if (st == 0.0f)
+            CHECK (corr > 0.9999, "stereo 0: left = right (correlation %.5f)", corr);
+        else
+            CHECK (corr < 0.8 && std::fabs (10.0 * std::log10 (ll / rr)) < 1.5, "stereo 1: wide and balanced (correlation %.3f, L/R %.2f dB)",
+                   corr, 10.0 * std::log10 (ll / rr));
+    }
+}
+
+static void testSawMonoLegatoGlide()
+{
+    sw::SuperSawEngine e;
+    e.prepare (48000.0f);
+    auto p = openSaw();
+    p.voiceMode = sw::VoiceMode::Mono;
+    p.glide = 0.2f;
+    e.setParams (p);
+    float mid = 0.0f, end = 0.0f, back = 0.0f;
+    int voicesAfter = 0;
+    runSaw (e, 48000 * 2, [&] (int pos)
+    {
+        if (pos == 0) e.noteOn (60, 1.0f);
+        if (pos == 9600) e.noteOn (72, 1.0f);
+        if (pos == 9600 + 2368) mid = e.currentPitch();     // ~50 ms into the glide
+        if (pos == 9600 + 24000) { end = e.currentPitch(); voicesAfter = e.activeVoiceCount(); e.noteOff (72); }
+        if (pos == 9600 + 48000) back = e.currentPitch();
+    });
+    CHECK (mid > 62.0f && mid < 71.0f, "mono glide: half-way after 50 ms (%.2f)", (double) mid);
+    CHECK (std::fabs (end - 72.0f) < 0.05f && voicesAfter == 1, "arrives at the new note, one voice (%.3f, %d voices)", (double) end, voicesAfter);
+    CHECK (std::fabs (back - 60.0f) < 0.05f, "releasing the top note returns to the held one (%.3f)", (double) back);
+
+    // Mono restarts the envelope on each note, Legato keeps it.
+    for (const auto mode : { sw::VoiceMode::Mono, sw::VoiceMode::Legato })
+    {
+        sw::SuperSawEngine m;
+        m.prepare (48000.0f);
+        auto q = openSaw();
+        q.voiceMode = mode;
+        q.unison = 1;   // one saw: no beating in the short windows
+        q.ampEnv = { 0.05f, 0.05f, 0.2f, 0.1f };
+        m.setParams (q);
+        const auto x = runSaw (m, 48000, [&] (int pos)
+        {
+            if (pos == 0) m.noteOn (60, 1.0f);
+            if (pos == 24000) m.noteOn (64, 1.0f);
+        });
+        const double before = rms (x.l, 19200, 4800), after = rms (x.l, 24000 + 1920, 960);
+        const double rise = 20.0 * std::log10 (after / before);
+        if (mode == sw::VoiceMode::Mono)
+            CHECK (rise > 6.0, "Mono: the second note attacks again (%+.1f dB)", rise);
+        else
+            CHECK (std::fabs (rise) < 1.5, "Legato: the second note continues the envelope (%+.1f dB)", rise);
+    }
+}
+
+static void testSawPolyRealtime()
+{
+    sw::SuperSawEngine e;
+    e.prepare (48000.0f);
+    auto p = openSaw();
+    p.unison = 9;
+    p.subLevel = 0.5f;
+    p.noiseLevel = 0.1f;
+    p.drive = 0.4f;
+    p.ampEnv.release = 0.02f;
+    e.setParams (p);
+    Pcg32 rng (5);
+    gAudioAllocations = 0;
+    runSaw (e, 256, [&] (int) { for (int k = 0; k < 24; ++k) e.noteOn (36 + 2 * k, 1.0f); });
+    CHECK (e.activeVoiceCount() == sw::SuperSawEngine::kMaxPolyphony, "16 voices at most (%d)", e.activeVoiceCount());
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto x = runSaw (e, 48000 * 2, [&] (int pos)
+    {
+        auto q = p;
+        q.detune = rng.nextFloat(); q.mix = rng.nextFloat(); q.stereo = rng.nextFloat();
+        q.unison = 9;
+        q.cutoffHz = 200.0f + 15000.0f * rng.nextFloat(); q.resonance = rng.nextFloat();
+        q.modPitchSemis = 2.0f * rng.nextBipolar();
+        e.setParams (q);
+        if (pos % 9600 == 0) e.noteOn (40 + (int) (40.0f * rng.nextFloat()), 1.0f);
+    });
+    const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    float peak = 0.0f; bool finite = true;
+    for (const float v : x.l) { peak = std::max (peak, std::fabs (v)); finite = finite && std::isfinite (v); }
+    CHECK (gAudioAllocations.load() == 0 && finite && peak < 8.0f, "16 voices x 9 saws with moving settings: no allocation, finite (alloc %ld, peak %.2f)",
+           gAudioAllocations.load(), (double) peak);
+    std::printf ("    16 voices x 9 saws: %.1f %% of one core\n", 100.0 * secs / 2.0);
+    CHECK (secs < 2.0, "16 voices x 9 saws run faster than real time (%.2f s for 2 s)", secs);
+
+    e.allNotesOff();
+    runSaw (e, 4800);
+    CHECK (e.activeVoiceCount() == 0, "all notes off ends every voice");
+}
+
 int main()
 {
     struct T { const char* name; std::function<void()> fn; };
@@ -2183,6 +2430,13 @@ int main()
         { "fold: reflects around the position",       testFoldStaysAroundPosition },
         { "morph: spectral blend of two zones",       testMorphBetweenZones },
         { "transform: real-time safety and cost",     testTransformRealtime },
+        { "supersaw: unison layout",                  testSawLayout },
+        { "supersaw: constant level, exact pitch",    testSawLevelAndPitch },
+        { "supersaw: no aliasing",                    testSawAlias },
+        { "oversampler 4x",                           testOversampler4x },
+        { "supersaw: stereo spread",                  testSawStereo },
+        { "supersaw: mono, legato, glide",            testSawMonoLegatoGlide },
+        { "supersaw: polyphony, real time, cost",     testSawPolyRealtime },
     };
 
     for (const auto& t : tests)

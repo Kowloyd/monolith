@@ -33,6 +33,7 @@ target_sources (MONOLITH PRIVATE
     PresetManager.cpp
     SampleLibrary.cpp
     SampleSynthPage.cpp
+    SuperSawPage.cpp
     Widgets.cpp
     MonolithLookAndFeel.cpp)
 
@@ -47,6 +48,7 @@ target_link_libraries (MONOLITH
         monolith::matter
         monolith::analog
         monolith::sample
+        monolith::supersaw
         monolith::events
         monolith_assets
         juce::juce_audio_utils
@@ -66,12 +68,13 @@ if (MONOLITH_BUILD_GUI_SNAPSHOT)
     PresetManager.cpp
     SampleLibrary.cpp
     SampleSynthPage.cpp
+    SuperSawPage.cpp
         Widgets.cpp
         MonolithLookAndFeel.cpp)
     target_include_directories (gui_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions (gui_snapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries (gui_snapshot PRIVATE
-        monolith::matter monolith::events monolith::analog monolith::sample monolith_assets
+        monolith::matter monolith::events monolith::analog monolith::sample monolith::supersaw monolith_assets
         juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
         juce::juce_recommended_config_flags)
 endif ()
@@ -87,12 +90,13 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
     PresetManager.cpp
     SampleLibrary.cpp
     SampleSynthPage.cpp
+    SuperSawPage.cpp
         Widgets.cpp
         MonolithLookAndFeel.cpp)
     target_include_directories (plugin_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions (plugin_tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries (plugin_tests PRIVATE
-        monolith::matter monolith::events monolith::analog monolith::sample monolith_assets
+        monolith::matter monolith::events monolith::analog monolith::sample monolith::supersaw monolith_assets
         juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
         juce::juce_recommended_config_flags)
     add_test (NAME plugin_tests COMMAND plugin_tests)
@@ -108,12 +112,13 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
     PresetManager.cpp
     SampleLibrary.cpp
     SampleSynthPage.cpp
+    SuperSawPage.cpp
         Widgets.cpp
         MonolithLookAndFeel.cpp)
     target_include_directories (plugin_render PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions (plugin_render PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries (plugin_render PRIVATE
-        monolith::matter monolith::events monolith::analog monolith::sample monolith_assets
+        monolith::matter monolith::events monolith::analog monolith::sample monolith::supersaw monolith_assets
         juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
         juce::juce_recommended_config_flags)
 endif ()
@@ -129,11 +134,12 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
         MonolithLookAndFeel.cpp
         PresetManager.cpp
         SampleLibrary.cpp
-        SampleSynthPage.cpp)
+        SampleSynthPage.cpp
+        SuperSawPage.cpp)
     target_include_directories (showreel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions (showreel PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries (showreel PRIVATE
-        monolith::matter monolith::events monolith::analog monolith::sample monolith_assets
+        monolith::matter monolith::events monolith::analog monolith::sample monolith::supersaw monolith_assets
         juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
         juce::juce_recommended_config_flags)
 endif ()

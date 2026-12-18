@@ -113,6 +113,20 @@ int main (int argc, char** argv)
             return 1;
         if (monolithEditor != nullptr) monolithEditor->samplePage().showSubPage (0);
     }
+    if (monolithEditor != nullptr)
+    {
+        monolithEditor->showPage (Page::SuperSaw);
+        monolithEditor->sawPage().showSubPage (0);
+        monolithEditor->sawPage().updateNow();
+    }
+    if (! renderPage ("_supersaw"))
+        return 1;
+    if (monolithEditor != nullptr) monolithEditor->sawPage().showSubPage (1);
+    if (! renderPage ("_supersaw_filter"))
+        return 1;
+    if (monolithEditor != nullptr) { monolithEditor->sawPage().showSubPage (0); monolithEditor->openEdit (Page::SuperSaw); }
+    if (! renderPage ("_supersaw_edit"))
+        return 1;
     if (monolithEditor != nullptr) monolithEditor->showPage (Page::Mixer);
     if (! renderPage ("_mixer"))
         return 1;

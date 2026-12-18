@@ -1,0 +1,185 @@
+// MONOLITH — Engine Three: SUPERSAW.
+//
+// Per voice:
+//   up to 9 detuned saws (unison) + sub (square, 1 or 2 octaves down) + noise
+//   -> stereo 4-pole ladder low-pass, linear (resonance up to just below self-oscillation,
+//      key tracking, envelope): no saturation inside the filter, so it adds no aliasing
+//   -> amplifier (ADSR)
+// Engine: sum of the voices -> DRIVE (tanh, 4x oversampled, always in the path so
+// turning it on or off never shifts the timing; at 0 it is a clean pass).
+//
+// Detune follows a curve (fine control at small amounts, up to +-1 semitone at full);
+// the saws' positions are slightly irregular so they never line up in phase together.
+// MIX balances the centre saw(s) against the outer ones; the level is power-normalised,
+// so changing UNISON, DETUNE or MIX changes the colour, not the loudness.
+// STEREO spreads the detuned pairs left / right (alternating sides per pair).
+// Each saw starts at a random phase (free running), or all at 0 with RETRIGGER.
+//
+// Band-limiting: every saw and the sub share one minBLEP correction buffer per channel
+// (the sum is linear, so each edge is added with that saw's gain and pan): the same
+// quality as the analog section's oscillators at a fraction of the cost.
+//
+// Voice modes: Poly (16 voices), Mono (envelopes restart on every note), Legato
+// (envelopes keep running while notes overlap). GLIDE slides the pitch between notes.
+//
+// MPE like the other engines: notes carry a group (member channel) with its own bend;
+// pressure opens that voice's filter.
+//
+// Real-time rules: fixed arrays only; process() never allocates, locks or does I/O.
+#pragma once
+
+#include "monolith/core/CemOsc.h"
+#include "monolith/core/Filters.h"
+#include "monolith/core/Modulation.h"
+#include "monolith/core/Oversampling.h"
+#include "monolith/core/Random.h"
+#include "monolith/core/Types.h"
+
+#include <array>
+#include <cstdint>
+
+namespace monolith::supersaw
+{
+
+enum class VoiceMode : int { Poly = 0, Mono, Legato, Count };
+const char* voiceModeName (VoiceMode m) noexcept;
+
+struct Adsr { float attack = 0.01f, decay = 0.4f, sustain = 0.8f, release = 0.4f; };
+
+struct SawParams
+{
+    int   unison = 7;           // 1..9 saws per voice
+    float detune = 0.35f;       // 0..1 (curve: 1 = +-100 cents for the outer saws)
+    float mix = 0.6f;           // 0 = centre only .. 1 = outer saws as loud as the centre
+    float stereo = 0.8f;        // 0..1 spread of the detuned pairs
+    float drift = 0.15f;        // 0..1 = 0..6 cents slow random movement per saw
+    bool  retrigger = false;    // all saws start at phase 0 (else random phases)
+
+    int   octave = 0;           // -3..3
+    float semitone = 0.0f;      // -12..12
+    float fine = 0.0f;          // cents
+
+    float subLevel = 0.0f;      // 0..1
+    int   subOctaves = 1;       // 1 or 2 below
+    float noiseLevel = 0.0f;    // 0..1
+
+    float cutoffHz = 12000.0f;
+    float resonance = 0.1f;
+    float drive = 0.0f;         // 0..1 (engine saturation after the filter, 4x oversampled)
+    float keyTrack = 0.5f;      // 0..1
+    float envAmount = 0.0f;     // -1..1 = +-5 octaves
+    Adsr  filterEnv { 0.005f, 0.5f, 0.0f, 0.4f };
+    Adsr  ampEnv    { 0.01f, 0.4f, 0.8f, 0.4f };
+    float velocity = 0.5f;      // velocity sensitivity 0..1
+
+    VoiceMode voiceMode = VoiceMode::Poly;
+    float glide = 0.0f;         // seconds (time to cover most of the interval)
+
+    float gainDb = -6.0f;
+
+    // From the global modulation matrix.
+    float modDetune = 0.0f;       // added to detune
+    float modMix = 0.0f;          // added to mix
+    float modCutoffSemis = 0.0f;
+    float modPitchSemis = 0.0f;
+};
+
+// Where the saws sit: detune (cents), gain (power-normalised) and pan (-1..1) per saw.
+// Used by the voices, the GUI's unison display and the tests.
+struct SawLayout
+{
+    static constexpr int kMaxSaws = 9;
+    int count = 1;
+    std::array<float, kMaxSaws> cents {}, gain {}, pan {};
+};
+SawLayout makeLayout (int unison, float detune, float mix, float stereo) noexcept;
+float detuneCents (float detune) noexcept;   // outer saw offset in cents for a DETUNE setting
+
+class SawVoice
+{
+public:
+    static constexpr int kSubBlock = 16;
+
+    void prepare (float sampleRate, uint64_t seed) noexcept;
+    void start (int note, float velocity, int group, const SawParams& p, uint64_t order, float fromPitch) noexcept;
+    void retarget (int note, float velocity, bool restartEnvelopes, uint64_t order) noexcept;   // mono / legato
+    void release() noexcept { if (active && ! released) { released = true; ampEnv.gate (false); filterEnv.gate (false); } }
+    void steal() noexcept;
+
+    bool isActive() const noexcept   { return active; }
+    bool isReleased() const noexcept { return released; }
+    bool isFading() const noexcept   { return fading; }
+    int  getNote() const noexcept    { return note; }
+    int  getGroup() const noexcept   { return group; }
+    uint64_t getOrder() const noexcept { return order; }
+    float getPitch() const noexcept  { return pitch; }
+
+    void setBend (float semis) noexcept     { bend = semis; }
+    void setPressure (float pr) noexcept    { pressure = clampf (pr, 0.0f, 1.0f); }
+    bool sustainHeld = false;
+
+    // Renders up to kSubBlock samples, written (not added) into outL / outR.
+    void render (float* outL, float* outR, int numSamples, const SawParams& p, float globalBend) noexcept;
+
+private:
+    float sampleRate = 48000.0f;
+    BlepBuffer blepL, blepR;
+    std::array<float, SawLayout::kMaxSaws> phase {}, drift {}, driftTarget {};
+    float subPhase = 0.0f;
+    LadderSection ladderL, ladderR;
+    ModEnvelope ampEnv, filterEnv;
+    Pcg32 rng { 1 };
+
+    int note = -1, group = 0;
+    uint64_t order = 0;
+    float velocity = 0.0f, bend = 0.0f, pressure = 0.0f;
+    float pitch = 60.0f;   // current (gliding) note, without bends
+    bool active = false, released = false, fading = false;
+    float fadeGain = 1.0f, fadeStep = 0.0f, ampPrev = 0.0f;
+    int driftCountdown = 0;
+};
+
+class SuperSawEngine
+{
+public:
+    static constexpr int kMaxPolyphony = 16;
+    static constexpr int kVoiceSlots = kMaxPolyphony + 4;
+
+    void prepare (float sampleRate) noexcept;
+    void reset() noexcept;
+    void setParams (const SawParams& p) noexcept;
+    const SawParams& getParams() const noexcept { return params; }
+
+    void noteOn (int note, float velocity, int group = 0) noexcept;
+    void noteOff (int note, int group = 0) noexcept;
+    void setSustain (bool on) noexcept;
+    void setPitchBend (float semitones) noexcept { globalBend = semitones; }
+    void setGroupBend (int group, float semitones) noexcept;
+    void setPressure (int group, int note, float pressure) noexcept;
+    void allNotesOff() noexcept;
+
+    // Adds every voice into the stereo view.
+    void process (StereoView out) noexcept;
+
+    int activeVoiceCount() const noexcept;
+    float currentPitch() const noexcept;   // newest voice's pitch (mono glide, tests)
+
+private:
+    int findVoice() noexcept;
+    SawVoice* monoVoice() noexcept;
+    void pushHeld (int note) noexcept;
+    void removeHeld (int note) noexcept;
+
+    std::array<SawVoice, kVoiceSlots> voices;
+    std::array<float, 16> groupBend {};
+    std::array<int, 16> held {};   // mono note stack, newest last
+    int heldCount = 0;
+    SawParams params;
+    float sampleRate = 48000.0f, globalBend = 0.0f, lastPitch = -1.0f;
+    bool sustain = false;
+    uint64_t counter = 0;
+    std::array<float, SawVoice::kSubBlock> bufL {}, bufR {}, sumL {}, sumR {};
+    Oversampler4x driveL, driveR;
+};
+
+} // namespace monolith::supersaw

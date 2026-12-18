@@ -1040,6 +1040,101 @@ static void testTransformThroughPlugin()
     folder.deleteRecursively();
 }
 
+static void testSuperSawThroughPlugin()
+{
+    // MIDI TO SuperSaw: the saws sound, Engine One does not get the note.
+    {
+        MonolithProcessor p;
+        setParam (p, IDs::mode, 4.0f);
+        prepare (p, 48000.0, 512);
+        const auto r = render (p, 48000.0, 512, 1.0, noteAtStart (57, 110));
+        CHECK (r.finite && r.mainRms > 1.0e-2 && r.mainPeak <= 0.8914f, "MIDI TO SuperSaw plays (rms %.4f, peak %.3f)", r.mainRms, (double) r.mainPeak);
+        CHECK (p.superSawRms.load() > 1.0e-3f && p.engineOneRms.load() < 1.0e-6f, "only the SuperSaw sounds (saw %.4f, Engine One %.6f)",
+               (double) p.superSawRms.load(), (double) p.engineOneRms.load());
+        render (p, 48000.0, 512, 0.1, [] (MidiBuffer& m, int pos) { if (pos == 0) m.addEvent (MidiMessage::noteOff (1, 57), 0); });
+        render (p, 48000.0, 512, 2.0);
+        CHECK (p.activeVoices.load() == 0, "SuperSaw voices end after their release");
+    }
+    // All three engines at once.
+    {
+        MonolithProcessor p;
+        setParam (p, IDs::mode, 6.0f);
+        prepare (p, 48000.0, 512);
+        render (p, 48000.0, 512, 0.5, noteAtStart (60, 110));
+        CHECK (p.superSawRms.load() > 1.0e-3f && p.engineOneRms.load() > 1.0e-4f, "All Three Engines: Engine One and SuperSaw both play");
+    }
+    // Its own output.
+    {
+        MonolithProcessor c;
+        auto layout = c.getBusesLayout();
+        layout.outputBuses.getReference (MonolithProcessor::SuperSawBus) = AudioChannelSet::stereo();
+        c.setBusesLayout (layout);
+        setParam (c, IDs::mode, 4.0f);
+        setParam (c, IDs::swOutput, 1.0f);
+        prepare (c, 48000.0, 512);
+        AudioBuffer<float> buffer (c.getTotalNumOutputChannels(), 512);
+        double mainSum = 0.0, busSum = 0.0;
+        for (int block = 0; block < 40; ++block)
+        {
+            MidiBuffer midi;
+            if (block == 0) midi.addEvent (MidiMessage::noteOn (1, 60, (uint8) 100), 0);
+            buffer.clear();
+            c.processBlock (buffer, midi);
+            mainSum += c.getBusBuffer (buffer, false, 0).getRMSLevel (0, 0, 512);
+            busSum += c.getBusBuffer (buffer, false, MonolithProcessor::SuperSawBus).getRMSLevel (0, 0, 512);
+        }
+        CHECK (busSum > 0.1 && mainSum < 1.0e-6, "SuperSaw Out carries it alone (bus %.3f, main %.6f)", busSum, mainSum);
+    }
+    // Modulation: Mod Wheel -> Saw Volume at -100 % pulls the level down by 24 dB.
+    {
+        auto level = [] (bool modulated)
+        {
+            MonolithProcessor p;
+            setParam (p, IDs::mode, 4.0f);
+            if (modulated)
+            {
+                setParam (p, MonolithProcessor::slotId (0, "source").toRawUTF8(), 6.0f);   // Mod Wheel
+                setParam (p, MonolithProcessor::slotId (0, "dest").toRawUTF8(), (float) monolith::ModDest::SawVolume);
+                setParam (p, MonolithProcessor::slotId (0, "amount").toRawUTF8(), -1.0f);
+            }
+            prepare (p, 48000.0, 512);
+            return render (p, 48000.0, 512, 1.0, [] (MidiBuffer& m, int pos)
+            {
+                if (pos == 0) { m.addEvent (MidiMessage::controllerEvent (1, 1, 127), 0); m.addEvent (MidiMessage::noteOn (1, 57, (uint8) 110), 1); }
+            }).mainRms;
+        };
+        const double drop = dB (level (true) / level (false));
+        CHECK (drop < -20.0 && drop > -28.0, "Mod Wheel -> Saw Volume -100 %% lowers it by about 24 dB (%.1f dB)", drop);
+    }
+    // Settings are saved with the project.
+    {
+        MonolithProcessor p;
+        setParam (p, MonolithProcessor::swId ("unison").toRawUTF8(), 3.0f);
+        setParam (p, MonolithProcessor::swId ("voicemode").toRawUTF8(), 2.0f);
+        setParam (p, IDs::swVolume, -9.0f);
+        MemoryBlock state;
+        p.getStateInformation (state);
+        MonolithProcessor q;
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        auto v = [&q] (const String& id) { return q.apvts.getRawParameterValue (id)->load(); };
+        CHECK ((int) v (MonolithProcessor::swId ("unison")) == 3 && (int) v (MonolithProcessor::swId ("voicemode")) == 2
+                   && std::fabs (v (IDs::swVolume) + 9.0f) < 0.05f, "SuperSaw settings are saved with the project");
+    }
+    // A SuperSaw preset changes only the SuperSaw.
+    {
+        MonolithProcessor p;
+        setParam (p, IDs::morph, 0.7f);
+        setParam (p, MonolithProcessor::swId ("detune").toRawUTF8(), 0.9f);
+        int index = -1;
+        for (int i = 0; i < PresetManager::numFactory(); ++i)
+            if (PresetManager::factoryInfo (i).scope == PresetScope::SuperSaw) { index = i; break; }
+        CHECK (index >= 0 && p.presets.loadFactory (index), "a factory SuperSaw preset exists and loads");
+        CHECK (std::fabs (p.apvts.getRawParameterValue (IDs::morph)->load() - 0.7f) < 1.0e-4f
+                   && std::fabs (p.apvts.getRawParameterValue (MonolithProcessor::swId ("detune"))->load() - 0.9f) > 1.0e-3f,
+               "it leaves Engine One alone and sets the SuperSaw");
+    }
+}
+
 static void testOldProjectLoads()
 {
     // A v0.2 project: schema 1, no mixer parameters.
@@ -1172,6 +1267,7 @@ int main()
         { "Sample Synth: presets, outputs",                   testSamplePresetsAndRouting },
         { "Sample Synth: granular through the plugin",       testGranularThroughPlugin },
         { "Sample Synth: transform modes through the plugin", testTransformThroughPlugin },
+        { "SuperSaw through the plugin",                     testSuperSawThroughPlugin },
         { "old v0.2 project loads",                        testOldProjectLoads },
         { "sample rates 44.1-192 kHz, blocks 1-4096",      testBlockSizesAndRates },
         { "sample-accurate MIDI",                          testSampleAccurateMidi },

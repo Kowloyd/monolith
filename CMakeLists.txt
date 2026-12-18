@@ -11,7 +11,7 @@ if (NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
     set (CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
 endif ()
 
-project (MONOLITH VERSION 0.11.0 LANGUAGES C CXX)
+project (MONOLITH VERSION 0.12.0 LANGUAGES C CXX)
 
 set (CMAKE_CXX_STANDARD 20)
 set (CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +40,7 @@ add_subdirectory (Engines/Matter)
 add_subdirectory (Engines/Events)
 add_subdirectory (Engines/Analog)
 add_subdirectory (Engines/Sample)
+add_subdirectory (Engines/SuperSaw)
 
 if (MONOLITH_BUILD_TESTS)
     enable_testing ()

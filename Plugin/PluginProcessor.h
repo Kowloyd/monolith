@@ -15,6 +15,7 @@
 #include "SampleLibrary.h"
 #include "monolith/core/SampleFx.h"
 #include "monolith/sample/SampleEngine.h"
+#include "monolith/supersaw/SuperSawEngine.h"
 
 #include <atomic>
 #include <vector>
@@ -85,6 +86,15 @@ public:
         static constexpr const char* ssWidth = "mix.ss.width";
         static constexpr const char* ssOutput = "mix.ss.output";
 
+        // SuperSaw ("sw." + field) and its mixer channel
+        static constexpr const char* sw = "sw.";
+        static constexpr const char* swSpec = "sw.spec.";
+        static constexpr const char* swOn = "mix.sw.on";
+        static constexpr const char* swVolume = "mix.sw.volume";
+        static constexpr const char* swPan = "mix.sw.pan";
+        static constexpr const char* swWidth = "mix.sw.width";
+        static constexpr const char* swOutput = "mix.sw.output";
+
         // Engine One source and analog section ("e1.an." + field)
         static constexpr const char* e1Source = "e1.source";
         static constexpr const char* an = "e1.an.";
@@ -112,6 +122,7 @@ public:
     static juce::String specId (const char* prefix, const char* field) { return juce::String (prefix) + field; }
     static juce::String anId (const char* field) { return juce::String (IDs::an) + field; }
     static juce::String ssId (const char* field) { return juce::String (IDs::ss) + field; }
+    static juce::String swId (const char* field) { return juce::String (IDs::sw) + field; }
 
     enum class Source { Matter = 0, Analog, AnalogBody, Layer };
     Source getSource() const noexcept { return static_cast<Source> (juce::jlimit (0, 3, (int) pSource->load())); }
@@ -123,8 +134,9 @@ public:
     enum Bus { MainBus = 0, EngineOneBus = 1, SuperSawBus = 2, SampleSynthBus = 3 };
 
     // MIDI TO. New choices are appended, so older projects keep their meaning.
-    enum class PlayMode { Matter = 0, SoundEvents = 1, SampleSynth = 2, EngineOneAndSample = 3 };
-    PlayMode getPlayMode() const noexcept { return static_cast<PlayMode> (juce::jlimit (0, 3, (int) pMode->load())); }
+    enum class PlayMode { Matter = 0, SoundEvents = 1, SampleSynth = 2, EngineOneAndSample = 3,
+                          SuperSaw = 4, EngineOneAndSuperSaw = 5, AllThree = 6 };
+    PlayMode getPlayMode() const noexcept { return static_cast<PlayMode> (juce::jlimit (0, 6, (int) pMode->load())); }
 
     // Sample Synth: engines (the instrument and the browser's audition) and the library.
     monolith::sample::SampleEngine sampler, auditionSampler;
@@ -134,6 +146,10 @@ public:
     void rebuildSampleSynth();               // message thread: hand the zones to the loader
     void applySampleFixes();                 // message thread: paths / hashes the loader found
     std::atomic<float> sampleRms { 0.0f };
+
+    // SuperSaw (Engine Three in the panel order: ENGINE ONE, SAMPLE SYNTH, SUPERSAW).
+    monolith::supersaw::SuperSawEngine supersaw;
+    std::atomic<float> superSawRms { 0.0f };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
@@ -218,6 +234,24 @@ private:
     std::atomic<float>* pSsWidth = nullptr;
     std::atomic<float>* pSsOutput = nullptr;
     monolith::sample::SampleParams readSample() const noexcept;
+
+    // SuperSaw chain: engine -> spectral -> channel -> (main or its own output)
+    monolith::SpectralProcessor swSpectral;
+    monolith::ChannelStrip swStrip;
+    monolith::Limiter swLimiter;
+    juce::AudioBuffer<float> sawScratch;
+    bool sawSeparate = false;
+    float* swOutL = nullptr;
+    float* swOutR = nullptr;
+    double swSumSq = 0.0;
+    float swModGainPrev = 1.0f, swModGain = 1.0f;
+    std::vector<std::atomic<float>*> pSw;   // SuperSaw parameters, see kSwFields
+    std::atomic<float>* pSwOn = nullptr;
+    std::atomic<float>* pSwVolume = nullptr;
+    std::atomic<float>* pSwPan = nullptr;
+    std::atomic<float>* pSwWidth = nullptr;
+    std::atomic<float>* pSwOutput = nullptr;
+    monolith::supersaw::SawParams readSaw() const noexcept;
     monolith::Lfo lfo1 { 11 }, lfo2 { 23 };
     monolith::ModEnvelope modEnv;
     monolith::ModMatrix matrix;
@@ -279,7 +313,7 @@ private:
     std::atomic<float>* pLfoSync[2] {};
     struct SpecParams { std::atomic<float>* on {}; std::atomic<float>* freeze {}; std::atomic<float>* mix {};
                         std::atomic<float>* blur {}; std::atomic<float>* shift {}; std::atomic<float>* contrast {}; std::atomic<float>* tilt {}; };
-    SpecParams e1SpecP, evSpecP, ssSpecP;
+    SpecParams e1SpecP, evSpecP, ssSpecP, swSpecP;
     monolith::SpectralParams readSpectral (const SpecParams& sp, float shiftMod, float blurMod) const noexcept;
     std::atomic<float>* pEnvA = nullptr;
     std::atomic<float>* pEnvD = nullptr;

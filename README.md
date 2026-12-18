@@ -9,7 +9,7 @@ dva LFO-a (7 oblika, slobodni ili vezani za tempo), modulacioni envelope (ADSR) 
 Novo u 0.6: **spektralni modul u svakom engine-u** (Engine One i Sound Events posebno, prekidač SPECTRAL na stranici
 engine-a, sve kontrole u EDIT → SPECTRAL) i EDIT prozor podijeljen u sekcije.
 Novo u 0.7: **preseti** (traka PRESET na dnu panela). Novo u 0.8: **MPE** (izbornik pored lampice ACTIVE). Novo u 0.9: **analogna sekcija Engine One** (Faza 3). Novo u 0.10: **Sample Synth**, dio 1 (Faza 4).
-Kartice SAMPLE SYNTH i SUPERSAW su zatamnjene dok se ti engine-i ne izgrade (faze su upisane na kartici).
+Novo u 0.11: Sample Synth **GRANULAR i TRANSFORM** (Faza 5). Novo u 0.12: **SUPERSAW** engine (Faza 6). Sva tri engine-a su gotova.
 
 Jedan kod za sve platforme:
 
@@ -136,7 +136,7 @@ MIDI: nota = veličina tijela, velocity = sila udarca, pitch bend ±2 polutona, 
 - Master lanac: volumen → limiter sa lookahead-om (−1 dBFS) → zaštita od klipovanja (ne aktivira se u praksi).
 - **Posebni izlazi:** plugin ima glavni stereo izlaz i po jedan stereo izlaz za Engine One, SuperSaw i Sample Synth.
   U DAW-u uključi multi-output verziju (u Logic-u: *Multi-Output* instanca), pa za Engine One izaberi
-  `ENGINE ONE OUT = Engine One Out`. Izlazi za SuperSaw i Sample Synth su tihi dok ti engine-i ne budu napravljeni.
+  `ENGINE ONE OUT = Engine One Out` (isto za `OUTPUT` kanala Sample Synth i SuperSaw).
 
 ## MOD — modulacija
 
@@ -275,6 +275,33 @@ zonu A / B, a 0,5 obje; nijedan način ne alocira memoriju (ni pri note-on ni pr
 
 Stretch koristi **Signalsmith Stretch** (MIT licenca, u `ThirdParty/`); ostalo je naš kod.
 
+## SUPERSAW (Faza 6)
+
+Kartica **SUPERSAW**. Lijevo je prikaz unisona: svaki stubić je jedna pila (položaj = detune, visina = glasnoća),
+tačke ispod pokazuju gdje je koja pila u stereu.
+
+- **OSC**: UNISON (1–9 pila po glasu), DETUNE (kriva: fino pri malim vrijednostima, ±100 centi na kraju),
+  MIX (centralna pila prema spoljnim), STEREO (parovi pila lijevo/desno), DRIFT (spori nasumični pomak do 6 centi),
+  OCTAVE / SEMITONE / FINE, SUB (kvadrat 1 ili 2 oktave niže), NOISE, RETRIGGER (sve pile kreću od faze 0 — "udarac";
+  inače svaka kreće od nasumične faze).
+- **VOICES**: Poly (16 glasova), Mono (envelope kreće iznova na svaku notu), Legato (envelope teče dalje dok se
+  note preklapaju); GLIDE klizi između nota. Kad pustiš gornju notu u Mono/Legato, vraća se na onu koju još držiš.
+- **FILTER / AMP**: 4-polni ladder low-pass (rezonanca do granice samooscilovanja), DRIVE, KEY TRACK, ENV AMOUNT,
+  VELOCITY; filter envelope i amp envelope (ADSR).
+- **SPECTRAL**: sopstveni spektralni modul sa ON/OFF. U mikseru SuperSaw ima svoj kanal i izlaz "SuperSaw Out".
+- **MIDI TO**: nove opcije *SuperSaw*, *Engine One + SuperSaw* i *All Three Engines*.
+- MOD destinacije: **Saw Detune, Saw Mix, Saw Cutoff, Saw Pitch, Saw Volume**.
+- Preseti: opseg **SuperSaw** (čuva samo SuperSaw); fabrički: Supersaw Lead, Hyper Wall, Saw Pluck, Glide Lead,
+  Bells Over Saws (sloj sa Engine One), Unison Bass, Retrigger Stab.
+
+Kvalitet zvuka: pile su frekvencijski ograničene (minBLEP, kao oscilatori analogne sekcije); filter u glasu je
+linearan, pa ne pravi alias; DRIVE radi na zbiru glasova sa 4× oversampling-om. Glasnoća ostaje ista kad mijenjaš
+UNISON, DETUNE ili MIX (mijenja se boja, ne nivo).
+
+Provjereno testovima: alias proizvodi ispod −80 dB (pila od 2 kHz kroz cijeli glas), sa DRIVE 50 % ispod −60 dB;
+A4 = 440 Hz tačno; glasnoća u granicama 1,5 dB za 1–9 pila; STEREO 0 = mono, 1 = širok i uravnotežen;
+glide, mono, legato i povratak na držanu notu; 16 glasova × 9 pila bez alokacije memorije, oko 6 % jednog jezgra.
+
 ## MPE
 
 Izbornik u zaglavlju: **MPE Off / ±24 / ±48 / ±96** (opseg pitch bend-a po noti; većina MPE kontrolera
@@ -290,6 +317,9 @@ kanali 2–16 nose po jednu notu.
 
 ## Napomene
 
+- Poznato: ladder filter analogne sekcije (Engine One) ima zasićenje unutar filtera, koje na visokim notama pravi
+  alias (izmjereno oko −45 dB za pilu od 2 kHz na punom nivou). Ispravka je spremna u jezgru (4× oversampling,
+  `Core/.../Oversampling.h`, provjereno na −82 dB), ali još nije uključena jer malo mijenja zvuk postojećih preseta.
 - Licence: za ličnu upotrebu sve je besplatno (JUCE pod AGPLv3, VST3 SDK pod MIT, Signalsmith Stretch i
   Signalsmith Linear pod MIT; tekstovi licenci su u `ThirdParty/`). Ako MONOLITH
   ikad daješ drugima, prvo treba ponovo pregledati licence.

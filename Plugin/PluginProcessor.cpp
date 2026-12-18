@@ -80,6 +80,24 @@ const char* const kSsFields[SsFieldCount] = {
     "transform.width", "transform.inertia", "transform.morph",
 };
 
+// SuperSaw parameters: id suffix after "sw.", fixed order used by readSaw().
+enum SwField
+{
+    SwUnison, SwDetune, SwMix, SwStereo, SwDrift, SwRetrigger, SwOctave, SwSemitone, SwFine,
+    SwSub, SwSubOctave, SwNoise,
+    SwCutoff, SwResonance, SwDrive, SwKeyTrack, SwEnvAmount,
+    SwFenvA, SwFenvD, SwFenvS, SwFenvR, SwAenvA, SwAenvD, SwAenvS, SwAenvR, SwVelocity,
+    SwVoiceMode, SwGlide,
+    SwFieldCount
+};
+const char* const kSwFields[SwFieldCount] = {
+    "unison", "detune", "mix", "stereo", "drift", "retrigger", "octave", "semitone", "fine",
+    "sub", "sub.octave", "noise",
+    "cutoff", "resonance", "drive", "keytrack", "envamount",
+    "fenv.attack", "fenv.decay", "fenv.sustain", "fenv.release", "aenv.attack", "aenv.decay", "aenv.sustain", "aenv.release", "velocity",
+    "voicemode", "glide",
+};
+
 juce::StringArray shapeNames()
 {
     juce::StringArray s;
@@ -124,7 +142,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
 
     // Sound Event Generator
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::mode, 1 }, "Play Mode",
-                     StringArray { "Engine One", "Sound Events", "Sample Synth", "Engine One + Sample Synth" }, 0));
+                     StringArray { "Engine One", "Sound Events", "Sample Synth", "Engine One + Sample Synth",
+                                   "SuperSaw", "Engine One + SuperSaw", "All Three Engines" }, 0));
 
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::mpe, 1 }, "MPE",
                      StringArray { "MPE Off", CharPointer_UTF8 ("MPE \xc2\xb1" "24"), CharPointer_UTF8 ("MPE \xc2\xb1" "48"),
@@ -375,10 +394,91 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
                          StringArray { "Main", "Sample Synth Out" }, 0));
     }
 
+    // SuperSaw
+    {
+        auto sw = [] (int f) { return ParameterID { MonolithProcessor::swId (kSwFields[f]), 1 }; };
+        auto secs = [] (float v, int) { return v < 0.0005f ? String ("0 ms") : (v < 1.0f ? String (juce::roundToInt (v * 1000.0f)) + " ms" : String (v, 2) + " s"); };
+        auto timeRange = [] (float maxS, float centre) { NormalisableRange<float> r (0.0f, maxS); r.setSkewForCentre (centre); return r; };
+        auto addPct = [&] (int f, const char* name, float def)
+        {
+            p.push_back (std::make_unique<AudioParameterFloat> (sw (f), name, NormalisableRange<float> (0.0f, 1.0f), def,
+                             AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        };
+        p.push_back (std::make_unique<AudioParameterInt> (sw (SwUnison), "Saw Unison", 1, 9, 7));
+        p.push_back (std::make_unique<AudioParameterFloat> (sw (SwDetune), "Saw Detune", NormalisableRange<float> (0.0f, 1.0f), 0.35f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return String (juce::roundToInt (v * 100.0f)) + " %  (" + String (monolith::supersaw::detuneCents (v), 1) + " ct)"; })));
+        addPct (SwMix, "Saw Mix", 0.6f);
+        addPct (SwStereo, "Saw Stereo", 0.8f);
+        addPct (SwDrift, "Saw Drift", 0.15f);
+        p.push_back (std::make_unique<SwitchParameter> (sw (SwRetrigger), "Saw Retrigger", false));
+        p.push_back (std::make_unique<AudioParameterInt> (sw (SwOctave), "Saw Octave", -3, 3, 0));
+        p.push_back (std::make_unique<AudioParameterInt> (sw (SwSemitone), "Saw Semitone", -12, 12, 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (sw (SwFine), "Saw Fine", NormalisableRange<float> (-50.0f, 50.0f, 0.1f), 0.0f,
+                         AudioParameterFloatAttributes().withLabel ("ct")));
+        addPct (SwSub, "Saw Sub", 0.0f);
+        p.push_back (std::make_unique<AudioParameterChoice> (sw (SwSubOctave), "Saw Sub Octave", StringArray { "-1 oct", "-2 oct" }, 0));
+        addPct (SwNoise, "Saw Noise", 0.0f);
+        NormalisableRange<float> cutRange (20.0f, 20000.0f);
+        cutRange.setSkewForCentre (1000.0f);
+        p.push_back (std::make_unique<AudioParameterFloat> (sw (SwCutoff), "Saw Cutoff", cutRange, 12000.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return v < 1000.0f ? String (juce::roundToInt (v)) + " Hz" : String (v / 1000.0f, 1) + " kHz"; })));
+        addPct (SwResonance, "Saw Resonance", 0.1f);
+        addPct (SwDrive, "Saw Drive", 0.0f);
+        addPct (SwKeyTrack, "Saw Key Track", 0.5f);
+        p.push_back (std::make_unique<AudioParameterFloat> (sw (SwEnvAmount), "Saw Filter Env", NormalisableRange<float> (-1.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return (v > 0.0f ? "+" : "") + String (juce::roundToInt (v * 100.0f)) + " %"; })));
+        const float fenvDef[4] = { 0.005f, 0.5f, 0.0f, 0.4f }, aenvDef[4] = { 0.01f, 0.4f, 0.8f, 0.4f };
+        const char* fenvNames[4] = { "Saw Filter Attack", "Saw Filter Decay", "Saw Filter Sustain", "Saw Filter Release" };
+        const char* aenvNames[4] = { "Saw Attack", "Saw Decay", "Saw Sustain", "Saw Release" };
+        for (int k = 0; k < 4; ++k)
+        {
+            if (k == 2)
+            {
+                addPct (SwFenvA + k, fenvNames[k], fenvDef[k]);
+                continue;
+            }
+            p.push_back (std::make_unique<AudioParameterFloat> (sw (SwFenvA + k), fenvNames[k], timeRange (k == 0 ? 10.0f : 20.0f, 0.5f), fenvDef[k],
+                             AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+        }
+        for (int k = 0; k < 4; ++k)
+        {
+            if (k == 2)
+            {
+                addPct (SwAenvA + k, aenvNames[k], aenvDef[k]);
+                continue;
+            }
+            p.push_back (std::make_unique<AudioParameterFloat> (sw (SwAenvA + k), aenvNames[k], timeRange (k == 0 ? 10.0f : 20.0f, 0.5f), aenvDef[k],
+                             AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+        }
+        addPct (SwVelocity, "Saw Velocity", 0.5f);
+        p.push_back (std::make_unique<AudioParameterChoice> (sw (SwVoiceMode), "Saw Voice Mode",
+                         enumNames (monolith::supersaw::VoiceMode::Count, monolith::supersaw::voiceModeName), 0));
+        p.push_back (std::make_unique<AudioParameterFloat> (sw (SwGlide), "Saw Glide", timeRange (2.0f, 0.2f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+
+        // Mixer channel
+        NormalisableRange<float> swVol (-60.0f, 6.0f, 0.1f);
+        swVol.setSkewForCentre (-12.0f);
+        p.push_back (std::make_unique<SwitchParameter> (ParameterID { IDs::swOn, 1 }, "SuperSaw On", true));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::swVolume, 1 }, "SuperSaw Volume", swVol, 0.0f,
+                         AudioParameterFloatAttributes().withLabel ("dB")));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::swPan, 1 }, "SuperSaw Pan", NormalisableRange<float> (-1.0f, 1.0f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+                             { return std::abs (v) < 0.005f ? String ("C") : (v < 0 ? "L" : "R") + String (juce::roundToInt (std::abs (v) * 100.0f)); })));
+        p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { IDs::swWidth, 1 }, "SuperSaw Width", NormalisableRange<float> (0.0f, 2.0f), 1.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { IDs::swOutput, 1 }, "SuperSaw Output",
+                         StringArray { "Main", "SuperSaw Out" }, 0));
+    }
+
     // Spectral module per engine (OFF by default)
     for (const auto& [prefix, engineName] : { std::pair<const char*, const char*> { IDs::e1Spec, "Engine One" },
                                               std::pair<const char*, const char*> { IDs::evSpec, "Events" },
-                                              std::pair<const char*, const char*> { IDs::ssSpec, "Sample Synth" } })
+                                              std::pair<const char*, const char*> { IDs::ssSpec, "Sample Synth" },
+                                              std::pair<const char*, const char*> { IDs::swSpec, "SuperSaw" } })
     {
         const String n = String (engineName) + " Spectral";
         p.push_back (std::make_unique<SwitchParameter> (ParameterID { specId (prefix, "on"), 1 }, n + " On", false));
@@ -489,7 +589,7 @@ MonolithProcessor::MonolithProcessor()
     pLfoShape[1] = apvts.getRawParameterValue (IDs::lfo2Shape);
     pLfoRate[1]  = apvts.getRawParameterValue (IDs::lfo2Rate);
     pLfoSync[1]  = apvts.getRawParameterValue (IDs::lfo2Sync);
-    for (auto [sp, prefix] : { std::pair<SpecParams*, const char*> { &e1SpecP, IDs::e1Spec }, { &evSpecP, IDs::evSpec }, { &ssSpecP, IDs::ssSpec } })
+    for (auto [sp, prefix] : { std::pair<SpecParams*, const char*> { &e1SpecP, IDs::e1Spec }, { &evSpecP, IDs::evSpec }, { &ssSpecP, IDs::ssSpec }, { &swSpecP, IDs::swSpec } })
     {
         sp->on       = apvts.getRawParameterValue (specId (prefix, "on"));
         sp->freeze   = apvts.getRawParameterValue (specId (prefix, "freeze"));
@@ -509,6 +609,14 @@ MonolithProcessor::MonolithProcessor()
     pSsPan = apvts.getRawParameterValue (IDs::ssPan);
     pSsWidth = apvts.getRawParameterValue (IDs::ssWidth);
     pSsOutput = apvts.getRawParameterValue (IDs::ssOutput);
+    pSw.resize (SwFieldCount);
+    for (int f = 0; f < SwFieldCount; ++f)
+        pSw[(size_t) f] = apvts.getRawParameterValue (swId (kSwFields[f]));
+    pSwOn = apvts.getRawParameterValue (IDs::swOn);
+    pSwVolume = apvts.getRawParameterValue (IDs::swVolume);
+    pSwPan = apvts.getRawParameterValue (IDs::swPan);
+    pSwWidth = apvts.getRawParameterValue (IDs::swWidth);
+    pSwOutput = apvts.getRawParameterValue (IDs::swOutput);
     pSource = apvts.getRawParameterValue (IDs::e1Source);
     pAn.resize (AnFieldCount);
     for (int f = 0; f < AnFieldCount; ++f)
@@ -577,6 +685,11 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     ssSpectral.prepare (static_cast<float> (sampleRate));
     ssStrip.prepare (static_cast<float> (sampleRate));
     ssLimiter.prepare (static_cast<float> (sampleRate));
+    supersaw.prepare (static_cast<float> (sampleRate));
+    supersaw.setParams (readSaw());
+    swSpectral.prepare (static_cast<float> (sampleRate));
+    swStrip.prepare (static_cast<float> (sampleRate));
+    swLimiter.prepare (static_cast<float> (sampleRate));
     lastSource = (int) getSource();
 
     events.prepare ({ sampleRate, samplesPerBlock });
@@ -588,6 +701,7 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engineOneScratch.setSize (2, scratchCapacity, false, true, false);
     eventsScratch.setSize (2, scratchCapacity, false, true, false);
     sampleScratch.setSize (2, scratchCapacity, false, true, false);
+    sawScratch.setSize (2, scratchCapacity, false, true, false);
 
     const auto sr = static_cast<float> (sampleRate);
     engineOneStrip.prepare (sr);
@@ -600,6 +714,7 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     eventsStrip.setParameters (true, pEvVolume->load(), 0.0f, 1.0f, true);
     masterStrip.setParameters (true, pGain->load(), 0.0f, 1.0f, true);
     ssStrip.setParameters (pSsOn->load() >= 0.5f, pSsVolume->load(), pSsPan->load(), pSsWidth->load(), true);
+    swStrip.setParameters (pSwOn->load() >= 0.5f, pSwVolume->load(), pSwPan->load(), pSwWidth->load(), true);
 
     // Modulation and filter start from the saved settings as well.
     sampleRateF = sr;
@@ -618,10 +733,12 @@ void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     evSpectral.snap();
     ssSpectral.snap();
     ssFilter.snap();
+    swSpectral.snap();
     e1ModGainPrev = e1ModGain;
     e1ModPanPrev = e1ModPan;
     evModGainPrev = evModGain;
     ssModGainPrev = ssModGain;
+    swModGainPrev = swModGain;
     setLatencySamples (masterLimiter.latencySamples());
 }
 
@@ -656,6 +773,35 @@ monolith::sample::SampleParams MonolithProcessor::readSample() const noexcept
     p.transform.widthMs = v (SsTrWidth);
     p.transform.inertiaMs = v (SsTrInertia);
     p.transform.morph = v (SsTrMorph);
+    return p;
+}
+
+monolith::supersaw::SawParams MonolithProcessor::readSaw() const noexcept
+{
+    auto v = [this] (int f) { return pSw[(size_t) f]->load(); };
+    monolith::supersaw::SawParams p;
+    p.unison = juce::jlimit (1, 9, juce::roundToInt (v (SwUnison)));
+    p.detune = v (SwDetune);
+    p.mix = v (SwMix);
+    p.stereo = v (SwStereo);
+    p.drift = v (SwDrift);
+    p.retrigger = v (SwRetrigger) >= 0.5f;
+    p.octave = juce::roundToInt (v (SwOctave));
+    p.semitone = (float) juce::roundToInt (v (SwSemitone));
+    p.fine = v (SwFine);
+    p.subLevel = v (SwSub);
+    p.subOctaves = v (SwSubOctave) >= 0.5f ? 2 : 1;
+    p.noiseLevel = v (SwNoise);
+    p.cutoffHz = v (SwCutoff);
+    p.resonance = v (SwResonance);
+    p.drive = v (SwDrive);
+    p.keyTrack = v (SwKeyTrack);
+    p.envAmount = v (SwEnvAmount);
+    p.filterEnv = { v (SwFenvA), std::max (0.001f, v (SwFenvD)), v (SwFenvS), std::max (0.002f, v (SwFenvR)) };
+    p.ampEnv = { v (SwAenvA), std::max (0.001f, v (SwAenvD)), v (SwAenvS), std::max (0.002f, v (SwAenvR)) };
+    p.velocity = v (SwVelocity);
+    p.voiceMode = static_cast<monolith::supersaw::VoiceMode> (juce::jlimit (0, 2, (int) v (SwVoiceMode)));
+    p.glide = v (SwGlide);
     return p;
 }
 
@@ -766,8 +912,10 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
 {
     const auto playMode = getPlayMode();
     const bool eventMode = playMode == PlayMode::SoundEvents;
-    const bool toEngineOne = playMode == PlayMode::Matter || playMode == PlayMode::EngineOneAndSample;
-    const bool toSampler = playMode == PlayMode::SampleSynth || playMode == PlayMode::EngineOneAndSample;
+    const bool toEngineOne = playMode == PlayMode::Matter || playMode == PlayMode::EngineOneAndSample
+                          || playMode == PlayMode::EngineOneAndSuperSaw || playMode == PlayMode::AllThree;
+    const bool toSampler = playMode == PlayMode::SampleSynth || playMode == PlayMode::EngineOneAndSample || playMode == PlayMode::AllThree;
+    const bool toSaw = playMode == PlayMode::SuperSaw || playMode == PlayMode::EngineOneAndSuperSaw || playMode == PlayMode::AllThree;
     const int mpeRange = mpeBendRange();
     const int channel = m.getChannel();
     const bool member = mpeRange > 0 && channel >= 2;
@@ -784,6 +932,8 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         // Sound Events: every note starts a new variation; C3 (60) = original pitch.
         if (toSampler)
             sampler.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
+        if (toSaw)
+            supersaw.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
         if (eventMode)
             events.trigger (static_cast<float> (m.getNoteNumber() - 60), m.getFloatVelocity());
         else if (toEngineOne)
@@ -803,6 +953,7 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         engine.noteOff (m.getNoteNumber(), group);   // events are one-shots: note-off is ignored
         analog.noteOff (m.getNoteNumber(), group);
         sampler.noteOff (m.getNoteNumber(), group);
+        supersaw.noteOff (m.getNoteNumber(), group);
         heldNotes = juce::jmax (0, heldNotes - 1);
         if (heldNotes == 0)
             modEnv.gate (false);
@@ -815,12 +966,14 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
             engine.setGroupBend (channel, v * (float) mpeRange);
             analog.setGroupBend (channel, v * (float) mpeRange);
             sampler.setGroupBend (channel, v * (float) mpeRange);
+            supersaw.setGroupBend (channel, v * (float) mpeRange);
         }
         else
         {
             engine.setPitchBend (v * kPitchBendRange);
             analog.setPitchBend (v * kPitchBendRange);
             sampler.setPitchBend (v * kPitchBendRange);
+            supersaw.setPitchBend (v * kPitchBendRange);
         }
     }
     else if (m.isChannelPressure())
@@ -830,6 +983,7 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         {
             engine.setPressure (channel, -1, aftertouch);
             analog.setPressure (channel, -1, aftertouch);
+            supersaw.setPressure (channel, -1, aftertouch);
         }
     }
     else if (m.isAftertouch())
@@ -838,18 +992,21 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         aftertouch = (float) m.getAfterTouchValue() / 127.0f;
         engine.setPressure (group, m.getNoteNumber(), aftertouch);
         analog.setPressure (group, m.getNoteNumber(), aftertouch);
+        supersaw.setPressure (group, m.getNoteNumber(), aftertouch);
     }
     else if (m.isSustainPedalOn())
     {
         engine.setSustain (true);
         analog.setSustain (true);
         sampler.setSustain (true);
+        supersaw.setSustain (true);
     }
     else if (m.isSustainPedalOff())
     {
         engine.setSustain (false);
         analog.setSustain (false);
         sampler.setSustain (false);
+        supersaw.setSustain (false);
     }
     else if (m.isController() && m.getControllerNumber() == 1)
         modWheel = (float) m.getControllerValue() / 127.0f;
@@ -862,6 +1019,7 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         engine.allNotesOff();
         analog.allNotesOff();
         sampler.allNotesOff();
+        supersaw.allNotesOff();
         events.stopAll();
         heldNotes = 0;
         modEnv.gate (false);
@@ -964,6 +1122,19 @@ void MonolithProcessor::controlTick() noexcept
         ssModGain = dbToGain (juce::jlimit (-80.0f, 12.0f, matrix.offset (ModDest::SsVolume)));
     }
 
+    // SuperSaw
+    {
+        auto sp = readSaw();
+        sp.modDetune = matrix.offset (ModDest::SawDetune);
+        sp.modMix = matrix.offset (ModDest::SawMix);
+        sp.modCutoffSemis = matrix.offset (ModDest::SawCutoff);
+        sp.modPitchSemis = matrix.offset (ModDest::SawPitch);
+        supersaw.setParams (sp);
+        swSpectral.setParameters (readSpectral (swSpecP, 0.0f, 0.0f));
+        swModGainPrev = swModGain;
+        swModGain = dbToGain (juce::jlimit (-80.0f, 12.0f, matrix.offset (ModDest::SawVolume)));
+    }
+
     // Spectral modules
     e1Spectral.setParameters (readSpectral (e1SpecP, matrix.offset (ModDest::E1SpecShift), matrix.offset (ModDest::E1SpecBlur)));
     evSpectral.setParameters (readSpectral (evSpecP, matrix.offset (ModDest::EventsSpecShift), matrix.offset (ModDest::EventsSpecBlur)));
@@ -1032,6 +1203,25 @@ void MonolithProcessor::renderRange (int start, int end) noexcept
         {
             ssDestL[pos + i] += ssL[i];
             ssDestR[pos + i] += ssR[i];
+        }
+
+        // SuperSaw: engine (voices, drive) -> spectral -> channel.
+        sawScratch.clear (0, n);
+        float* swL = sawScratch.getWritePointer (0);
+        float* swR = sawScratch.getWritePointer (1);
+        supersaw.process ({ swL, swR, n });
+        swSpectral.process (swL, swR, n);
+        swStrip.process (swL, swR, n);
+        float* swDestL = sawSeparate ? swOutL : mainL;
+        float* swDestR = sawSeparate ? swOutR : mainR;
+        for (int i = 0; i < n; ++i)
+        {
+            const float t = (float) (controlIndex + i + 1) / (float) kControlBlock;
+            const float g = swModGainPrev + (swModGain - swModGainPrev) * t;
+            const float l = swL[i] * g, r = swR[i] * g;
+            swSumSq += 0.5 * ((double) l * l + (double) r * r);
+            swDestL[pos + i] += l;
+            swDestR[pos + i] += r;
         }
 
         e1Filter.process (e1L, e1R, n);
@@ -1117,6 +1307,19 @@ void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
     ssStrip.setParameters (pSsOn->load() >= 0.5f, pSsVolume->load(), pSsPan->load(), pSsWidth->load());
 
+    // SuperSaw to its own output, like the others.
+    const bool swBusActive = getBusCount (false) > SuperSawBus
+                          && getBus (false, SuperSawBus)->isEnabled()
+                          && getBusBuffer (buffer, false, SuperSawBus).getNumChannels() >= 2;
+    sawSeparate = swBusActive && pSwOutput->load() >= 0.5f;
+    if (sawSeparate)
+    {
+        auto swBus = getBusBuffer (buffer, false, SuperSawBus);
+        swOutL = swBus.getWritePointer (0);
+        swOutR = swBus.getWritePointer (1);
+    }
+    swStrip.setParameters (pSwOn->load() >= 0.5f, pSwVolume->load(), pSwPan->load(), pSwWidth->load());
+
     // Browser audition (a separate little sampler on the main output).
     if (const int req = sampleLibrary.auditionRequest.exchange (0); req == 1)
     {
@@ -1138,7 +1341,7 @@ void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     eventsStrip.setParameters (true, pEvVolume->load(), 0.0f, 1.0f);
     masterStrip.setParameters (true, pGain->load(), 0.0f, 1.0f);
 
-    e1SumSq = evSumSq = ssSumSq = 0.0;
+    e1SumSq = evSumSq = ssSumSq = swSumSq = 0.0;
 
     // Sample-accurate MIDI: render up to each event, then apply it.
     int pos = 0;
@@ -1171,16 +1374,24 @@ void MonolithProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         monolith::safetyClip (ssOutL, numSamples);
         monolith::safetyClip (ssOutR, numSamples);
     }
+    if (sawSeparate)
+    {
+        swLimiter.process (swOutL, swOutR, numSamples);
+        monolith::safetyClip (swOutL, numSamples);
+        monolith::safetyClip (swOutR, numSamples);
+    }
 
     const float rmsL = mainBus.getRMSLevel (0, 0, numSamples);
     const float rmsR = mainBus.getRMSLevel (1, 0, numSamples);
     outputRms.store (std::sqrt (0.5f * (rmsL * rmsL + rmsR * rmsR)));
-    activeVoices.store (engine.activeVoiceCount() + analog.activeVoiceCount() + sampler.activeVoiceCount() + events.activeEventCount());
+    activeVoices.store (engine.activeVoiceCount() + analog.activeVoiceCount() + sampler.activeVoiceCount()
+                        + supersaw.activeVoiceCount() + events.activeEventCount());
     if (numSamples > 0)
     {
         engineOneRms.store ((float) std::sqrt (e1SumSq / numSamples));
         eventsRms.store ((float) std::sqrt (evSumSq / numSamples));
         sampleRms.store ((float) std::sqrt (ssSumSq / numSamples));
+        superSawRms.store ((float) std::sqrt (swSumSq / numSamples));
     }
     lfo1Out.store (lfo1.value());
     lfo2Out.store (lfo2.value());
