@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include "SampleSynthPage.h"
 #include "SuperSawPage.h"
+#include "PresetBrowser.h"
 #include "Widgets.h"
 
 #include <array>
@@ -52,6 +53,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void refreshLayers();
+    void showEngineLayers (bool show);
 
 private:
     MonolithProcessor& processor;
@@ -60,6 +62,9 @@ private:
     std::vector<std::unique_ptr<LabeledKnob>> knobs;
     std::unique_ptr<ParamToggle> spectralSwitch;
     juce::TextButton editButton { "EDIT" };
+    juce::TextButton macrosTab { "MACROS" }, layersTab { "ENGINE LAYERS" };
+    std::vector<std::unique_ptr<juce::Component>> engineLayerControls;   // per engine: on, note, delay, length, level
+    bool showingLayers = false;
     int shownGenerator = -1;
     juce::StringArray layerNames, layerKinds;
 };
@@ -96,6 +101,7 @@ private:
     std::unique_ptr<LabeledKnob> e1Pan, e1Width, ssPan, ssWidth, swPan, swWidth;
     std::unique_ptr<LabeledChoice> e1Output, ssOutput, swOutput;
     LevelBar e1Meter, ssMeter, swMeter, evMeter, masterMeter;
+    juce::String routeText[3];   // "C-2 - G8 · Omni" under each engine strip
 };
 
 // ---------------------------------------------------------------------------
@@ -109,6 +115,7 @@ public:
     void resized() override;
     void refreshList();
     void updateName();   // called from the editor timer
+    std::function<void()> onBrowse;
 
 private:
     void step (int delta);
@@ -117,9 +124,10 @@ private:
 
     PresetManager& manager;
     juce::ComboBox box;
-    juce::TextButton prev { "<" }, next { ">" }, save { "SAVE" };
+    juce::TextButton prev { "<" }, next { ">" }, save { "SAVE" }, browse { "BROWSE" };
     juce::String shownName;
     juce::ScopedMessageBox messageBox;
+    juce::String pendingBank { "User" };   // bank chosen in the save dialog
     static constexpr int kOpenFolderId = 100000, kRefreshId = 100001;
 };
 
@@ -164,9 +172,11 @@ public:
     void setPage (Page p);
     void openEdit (Page p, int section = 0);
     void closeEdit();
+    void openPresetBrowser();
     void showEngineOneView (bool analogView);
     SampleSynthPage& getSamplePage() { return *samplePage; }
     SuperSawPage& getSawPage() { return *sawPage; }
+    EventsPage& getEventsPage() { return *eventsPage; }
     void updateIndicators (float dt);
 
     static constexpr int kWidth = 1000, kHeight = 600;
@@ -193,6 +203,7 @@ private:
     std::unique_ptr<SampleSynthPage> samplePage;
     std::unique_ptr<SuperSawPage> sawPage;
     std::unique_ptr<EditPanel> editPanel;
+    std::unique_ptr<PresetBrowser> presetBrowser;
     PresetBar presetBar;
 };
 
@@ -211,6 +222,8 @@ public:
     void showEngineOneView (bool analogView) { faceplate.showEngineOneView (analogView); }
     SampleSynthPage& samplePage() { return faceplate.getSamplePage(); }
     SuperSawPage& sawPage() { return faceplate.getSawPage(); }
+    EventsPage& eventsPage() { return faceplate.getEventsPage(); }
+    void openPresetBrowser() { faceplate.openPresetBrowser(); }
 
 private:
     void timerCallback() override { updateIndicators(); }

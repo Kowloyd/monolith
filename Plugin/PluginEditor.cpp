@@ -56,7 +56,8 @@ std::vector<EditPanel::Section> engineOneSections()
                                    "velocity", "retrigger", "spread" }) },
         { "FILTER",   { IDs::e1FilterType, IDs::e1Cutoff, IDs::e1Resonance, IDs::e1Drive, IDs::e1KeyTrack } },
         { "SPECTRAL", spectralIds (IDs::e1Spec) },
-        { "CHANNEL",  { IDs::e1On, IDs::e1Volume, IDs::e1Pan, IDs::e1Width, IDs::e1Output } },
+        { "CHANNEL",  { IDs::e1On, IDs::e1Volume, IDs::e1Pan, IDs::e1Width, IDs::e1Output,
+                        MonolithProcessor::routeId (0, "lo"), MonolithProcessor::routeId (0, "hi"), MonolithProcessor::routeId (0, "ch") } },
     };
 }
 
@@ -85,7 +86,8 @@ std::vector<EditPanel::Section> sawSections()
                                 "aenv.attack", "aenv.decay", "aenv.sustain", "aenv.release", "velocity" }) },
         { "VOICES",    swIds ({ "voicemode", "glide" }) },
         { "SPECTRAL",  spectralIds (IDs::swSpec) },
-        { "CHANNEL",   { IDs::swOn, IDs::swVolume, IDs::swPan, IDs::swWidth, IDs::swOutput } },
+        { "CHANNEL",   { IDs::swOn, IDs::swVolume, IDs::swPan, IDs::swWidth, IDs::swOutput,
+                         MonolithProcessor::routeId (2, "lo"), MonolithProcessor::routeId (2, "hi"), MonolithProcessor::routeId (2, "ch") } },
     };
 }
 
@@ -100,8 +102,17 @@ std::vector<EditPanel::Section> sampleSections()
         { "FILTER/FX", ssIds ({ "filter.type", "filter.cutoff", "filter.resonance", "filter.drive", "filter.keytrack",
                                 "fx.type", "fx.drive", "fx.mix", "fx.bits", "fx.rate" }) },
         { "SPECTRAL",  spectralIds (IDs::ssSpec) },
-        { "CHANNEL",   { IDs::ssOn, IDs::ssVolume, IDs::ssPan, IDs::ssWidth, IDs::ssOutput } },
+        { "CHANNEL",   { IDs::ssOn, IDs::ssVolume, IDs::ssPan, IDs::ssWidth, IDs::ssOutput,
+                         MonolithProcessor::routeId (1, "lo"), MonolithProcessor::routeId (1, "hi"), MonolithProcessor::routeId (1, "ch") } },
     };
+}
+
+StringArray layerIds (int engine)
+{
+    StringArray ids;
+    for (auto* f : { "on", "note", "delay", "length", "level" })
+        ids.add (MonolithProcessor::evLayerId (engine, f));
+    return ids;
 }
 
 std::vector<EditPanel::Section> eventsSections()
@@ -110,6 +121,9 @@ std::vector<EditPanel::Section> eventsSections()
         { "EVENT",    { IDs::evType, IDs::evMaterial, IDs::evLength, IDs::evTune, IDs::evIntensity,
                         IDs::evTone, IDs::evTail, IDs::evVariation, IDs::evVolume } },
         { "SPECTRAL", spectralIds (IDs::evSpec) },
+        { "LAYER E1", layerIds (0) },
+        { "LAYER SAMPLE", layerIds (1) },
+        { "LAYER SAW", layerIds (2) },
     };
 }
 } // namespace
@@ -287,7 +301,38 @@ EventsPage::EventsPage (MonolithProcessor& p, std::function<void()> onEdit) : pr
     styleEditButton (editButton);
     editButton.onClick = std::move (onEdit);
     addAndMakeVisible (editButton);
+
+    // Engine layers: each event can also play a note on Engine One, the Sample Synth and the SuperSaw.
+    const char* engineNames[3] = { "Engine One", "Sample Synth", "SuperSaw" };
+    for (int e = 0; e < 3; ++e)
+    {
+        engineLayerControls.push_back (std::make_unique<ParamToggle> (s, MonolithProcessor::evLayerId (e, "on"), engineNames[e]));
+        engineLayerControls.push_back (std::make_unique<ParamBar> (s, MonolithProcessor::evLayerId (e, "note"), "Note"));
+        engineLayerControls.push_back (std::make_unique<ParamBar> (s, MonolithProcessor::evLayerId (e, "delay"), "Delay"));
+        engineLayerControls.push_back (std::make_unique<ParamBar> (s, MonolithProcessor::evLayerId (e, "length"), "Length"));
+        engineLayerControls.push_back (std::make_unique<ParamBar> (s, MonolithProcessor::evLayerId (e, "level"), "Velocity"));
+    }
+    for (auto& c : engineLayerControls)
+        addChildComponent (*c);
+    for (auto* b : { &macrosTab, &layersTab })
+    {
+        b->setRadioGroupId (7501);
+        b->setClickingTogglesState (true);
+        addAndMakeVisible (b);
+    }
+    macrosTab.onClick = [this] { showEngineLayers (false); };
+    layersTab.onClick = [this] { showEngineLayers (true); };
+    showEngineLayers (false);
     refreshLayers();
+}
+
+void EventsPage::showEngineLayers (bool show)
+{
+    showingLayers = show;
+    (show ? layersTab : macrosTab).setToggleState (true, dontSendNotification);
+    for (auto& k : knobs) k->setVisible (! show);
+    for (auto& c : engineLayerControls) c->setVisible (show);
+    repaint();
 }
 
 void EventsPage::refreshLayers()
@@ -327,9 +372,19 @@ void EventsPage::resized()
     spectralSwitch->setBounds (142, 120, 98, 30);
     length->setBounds (290, 2, 160, 156);
 
+    macrosTab.setBounds (40, 180, 110, 24);
+    layersTab.setBounds (156, 180, 160, 24);
     const int knobW = 120, startX = 50, gap = 36;
     for (size_t i = 0; i < knobs.size(); ++i)
-        knobs[i]->setBounds (startX + (int) i * (knobW + gap), 186, knobW, 140);
+        knobs[i]->setBounds (startX + (int) i * (knobW + gap), 208, knobW, 124);
+
+    for (int e = 0; e < 3; ++e)
+    {
+        const int y = 214 + e * 40;
+        engineLayerControls[(size_t) (e * 5)]->setBounds (40, y + 10, 170, 28);
+        for (int f = 1; f < 5; ++f)
+            engineLayerControls[(size_t) (e * 5 + f)]->setBounds (226 + (f - 1) * 184, y, 172, 38);
+    }
 }
 
 void EventsPage::paint (Graphics& g)
@@ -357,6 +412,13 @@ void EventsPage::paint (Graphics& g)
         g.drawText (layerKinds[i], Rectangle<float> (panel.getX() + 168.0f, y, 280.0f, 20.0f), Justification::centredLeft);
     }
     drawRule (g, 172.0f);
+    if (showingLayers)
+    {
+        g.setColour (Palette::aluminium.withAlpha (0.75f));
+        g.setFont (uiFont (11.5f));
+        g.drawText ("Each event can also play the engines' current sounds: note relative to the key you play.",
+                    Rectangle<float> (330, 180, 630, 24), Justification::centredLeft);
+    }
 }
 
 // ============================================================================
@@ -413,7 +475,7 @@ void MixerPage::resized()
         e1Meter.setBounds (x + 76, 82, 14, 152);
         e1Pan->setBounds (x + 96, 60, 70, 96);
         e1Width->setBounds (x + 96, 160, 70, 96);
-        e1Output->setBounds (x + 10, 266, 150, 48);
+        e1Output->setBounds (x + 10, 260, 150, 48);
     }
     // SAMPLE SYNTH strip
     {
@@ -423,7 +485,7 @@ void MixerPage::resized()
         ssMeter.setBounds (x + 76, 82, 14, 152);
         ssPan->setBounds (x + 96, 60, 70, 96);
         ssWidth->setBounds (x + 96, 160, 70, 96);
-        ssOutput->setBounds (x + 10, 266, 150, 48);
+        ssOutput->setBounds (x + 10, 260, 150, 48);
     }
     // SUPERSAW strip
     {
@@ -433,7 +495,7 @@ void MixerPage::resized()
         swMeter.setBounds (x + 76, 82, 14, 152);
         swPan->setBounds (x + 96, 60, 70, 96);
         swWidth->setBounds (x + 96, 160, 70, 96);
-        swOutput->setBounds (x + 10, 266, 150, 48);
+        swOutput->setBounds (x + 10, 260, 150, 48);
     }
     // SOUND EVENTS strip
     {
@@ -468,6 +530,11 @@ void MixerPage::paint (Graphics& g)
 
     }
 
+    g.setFont (uiFont (10.5f));
+    g.setColour (Palette::aluminium.withAlpha (0.75f));
+    for (int e = 0; e < 3; ++e)
+        g.drawText (routeText[e], Rectangle<float> ((float) kStripX[e], 312.0f, (float) kStripW, 14.0f), Justification::centred);
+
     g.setColour (Palette::aluminium.withAlpha (0.7f));
     g.setFont (uiFont (11.5f));
     g.drawText ("Output: Main", Rectangle<float> ((float) kStripX[3], 280.0f, (float) kStripW, 18.0f), Justification::centred);
@@ -476,6 +543,20 @@ void MixerPage::paint (Graphics& g)
 
 void MixerPage::updateMeters (float dt)
 {
+    // Router summary under each engine strip (repainted only when it changes).
+    for (int e = 0; e < 3; ++e)
+    {
+        auto raw = [this, e] (const char* f) { return processor.apvts.getRawParameterValue (MonolithProcessor::routeId (e, f))->load(); };
+        const int lo = (int) raw ("lo"), hi = (int) raw ("hi"), ch = (int) raw ("ch");
+        const String text = MidiMessage::getMidiNoteName (std::min (lo, hi), true, true, 3) + String (CharPointer_UTF8 (" \xe2\x80\x93 "))
+                          + MidiMessage::getMidiNoteName (std::max (lo, hi), true, true, 3)
+                          + String (CharPointer_UTF8 ("  \xc2\xb7  ")) + (ch == 0 ? String ("Omni") : "Ch " + String (ch));
+        if (text != routeText[e])
+        {
+            routeText[e] = text;
+            repaint();
+        }
+    }
     e1Meter.setLevel (processor.engineOneRms.load(), dt);
     ssMeter.setLevel (processor.sampleRms.load(), dt);
     swMeter.setLevel (processor.superSawRms.load(), dt);
@@ -726,9 +807,10 @@ PresetBar::PresetBar (PresetManager& m) : manager (m)
     prev.onClick = [this] { step (-1); };
     next.onClick = [this] { step (1); };
     save.onClick = [this] { openSaveDialog(); };
-    for (auto* b : { &prev, &next, &save })
+    browse.onClick = [this] { if (onBrowse) onBrowse(); };
+    for (auto* b : { &prev, &next, &save, &browse })
         b->getProperties().set ("noLamp", true);
-    for (auto* c : { (Component*) &box, (Component*) &prev, (Component*) &next, (Component*) &save })
+    for (auto* c : { (Component*) &box, (Component*) &prev, (Component*) &next, (Component*) &save, (Component*) &browse })
         addAndMakeVisible (c);
     refreshList();
 }
@@ -753,11 +835,24 @@ void PresetBar::refreshList()
     addGroup ("FACTORY  -  ENGINE ONE", true, PresetScope::EngineOne);
     addGroup ("FACTORY  -  SOUND EVENTS", true, PresetScope::Events);
     addGroup ("FACTORY  -  SUPERSAW", true, PresetScope::SuperSaw);
-    addGroup ("USER  -  PATCH", false, PresetScope::Patch);
-    addGroup ("USER  -  ENGINE ONE", false, PresetScope::EngineOne);
-    addGroup ("USER  -  SOUND EVENTS", false, PresetScope::Events);
-    addGroup ("USER  -  SAMPLE SYNTH", false, PresetScope::SampleSynth);
-    addGroup ("USER  -  SUPERSAW", false, PresetScope::SuperSaw);
+    // User presets: one group per bank and type ("USER", then the bank folders).
+    for (const auto& bank : manager.banks())
+    {
+        if (bank == "Factory")
+            continue;
+        for (const auto sc : { PresetScope::Patch, PresetScope::EngineOne, PresetScope::Events, PresetScope::SampleSynth, PresetScope::SuperSaw })
+        {
+            bool headed = false;
+            for (int i = 0; i < list.size(); ++i)
+            {
+                const auto& p = list.getReference (i);
+                if (p.factory || p.scope != sc || p.bank != bank)
+                    continue;
+                if (! headed) { box.addSectionHeading (bank.toUpperCase() + "  -  " + PresetManager::scopeName (sc).toUpperCase()); headed = true; }
+                box.addItem (p.name + "   (" + p.category + ")", i + 1);
+            }
+        }
+    }
     box.addSeparator();
     box.addItem (CharPointer_UTF8 ("Open preset folder\xe2\x80\xa6"), kOpenFolderId);
     box.addItem ("Refresh list", kRefreshId);
@@ -796,6 +891,15 @@ void PresetBar::openSaveDialog()
     w->addTextEditor ("name", manager.currentName(), "Name");
     w->addTextEditor ("category", "User", "Category");
     w->addComboBox ("scope", { "Patch", "Engine One", "Sound Events", "Sample Synth", "SuperSaw" }, "Save");
+    StringArray banks;
+    for (const auto& b : manager.banks())
+        if (b != "Factory") banks.add (b);
+    w->addComboBox ("bank", banks, "Bank (type a new name for a new bank)");
+    if (auto* bankBox = w->getComboBoxComponent ("bank"))
+    {
+        bankBox->setEditableText (true);
+        bankBox->setText ("User", dontSendNotification);
+    }
     w->addButton ("SAVE", 1, KeyPress (KeyPress::returnKey));
     w->addButton ("CANCEL", 0, KeyPress (KeyPress::escapeKey));
     w->enterModalState (true, ModalCallbackFunction::create ([safe = SafePointer<PresetBar> (this), w] (int result)
@@ -803,13 +907,15 @@ void PresetBar::openSaveDialog()
         if (result != 1 || safe == nullptr)
             return;
         const auto scope = static_cast<PresetScope> (jlimit (0, 4, w->getComboBoxComponent ("scope")->getSelectedItemIndex()));
+        auto* bankBox = w->getComboBoxComponent ("bank");
+        safe->pendingBank = bankBox != nullptr && bankBox->getText().trim().isNotEmpty() ? bankBox->getText().trim() : String ("User");
         safe->doSave (w->getTextEditorContents ("name"), w->getTextEditorContents ("category"), scope, false);
     }), true);
 }
 
 void PresetBar::doSave (const String& name, const String& category, PresetScope scope, bool overwrite)
 {
-    const auto result = manager.save (name, category, scope, overwrite);
+    const auto result = manager.save (name, category, scope, overwrite, pendingBank);
     if (result.getErrorMessage() == "exists")
     {
         messageBox = AlertWindow::showScopedAsync (
@@ -838,6 +944,8 @@ void PresetBar::resized()
 {
     auto r = getLocalBounds();
     prev.setBounds (r.removeFromLeft (26));
+    browse.setBounds (r.removeFromRight (76));
+    r.removeFromRight (4);
     save.setBounds (r.removeFromRight (62));
     r.removeFromRight (4);
     next.setBounds (r.removeFromRight (26));
@@ -880,6 +988,7 @@ const char* tabPhase (Page p)
 Faceplate::Faceplate (MonolithProcessor& p) : processor (p), presetBar (p.presets)
 {
     addAndMakeVisible (presetBar);
+    presetBar.onBrowse = [this] { openPresetBrowser(); };
     logo = ImageCache::getFromMemory (MonolithAssets::logo_png, MonolithAssets::logo_pngSize);
     auto& s = p.apvts;
 
@@ -932,7 +1041,8 @@ void Faceplate::setPage (Page p)
         p = Page::EngineOne;
 
     page = p;
-    editPanel.reset();   // switching pages closes an open EDIT panel
+    editPanel.reset();   // switching pages closes an open EDIT panel (and the preset browser)
+    presetBrowser.reset();
     processor.uiPage.store ((int) p);
     tabs[(size_t) p].setToggleState (true, dontSendNotification);
     engineOnePage->setVisible (p == Page::EngineOne);
@@ -968,6 +1078,17 @@ void Faceplate::closeEdit()
     editPanel.reset();
 }
 
+void Faceplate::openPresetBrowser()
+{
+    editPanel.reset();
+    presetBrowser = std::make_unique<PresetBrowser> (processor.presets, [this]
+    {
+        MessageManager::callAsync ([safe = SafePointer<Faceplate> (this)] { if (safe) safe->presetBrowser.reset(); });
+    });
+    addAndMakeVisible (*presetBrowser);
+    presetBrowser->setBounds (getLocalBounds());
+}
+
 void Faceplate::updateIndicators (float dt)
 {
     const int mode = (int) processor.getPlayMode();
@@ -995,7 +1116,7 @@ void Faceplate::resized()
     mpeBox.setBounds (520, 86, 84, 24);
     master->setBounds (610, 20, 84, 104);
     meter.setBounds (704, 24, 258, 122);
-    presetBar.setBounds (300, 546, 380, 26);
+    presetBar.setBounds (300, 546, 460, 26);
 
     for (int i = 0; i < (int) Page::Count; ++i)
         tabs[(size_t) i].setBounds (40 + i * 155, 158, 145, 32);
@@ -1009,6 +1130,8 @@ void Faceplate::resized()
     sawPage->setBounds (pageArea);
     if (editPanel != nullptr)
         editPanel->setBounds (getLocalBounds());
+    if (presetBrowser != nullptr)
+        presetBrowser->setBounds (getLocalBounds());
 }
 
 void Faceplate::paint (Graphics& g)
@@ -1086,7 +1209,7 @@ void Faceplate::paint (Graphics& g)
     // Footer: version left, signature bottom right ("fifty" + bold "ONE" + superscript three).
     g.setColour (Palette::aluminium.withAlpha (0.6f));
     g.setFont (uiFont (11.0f));
-    g.drawText ("v0.12", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
+    g.drawText ("v0.13", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
     g.setFont (uiFont (11.5f, true));
     g.setColour (Palette::cashmere.withAlpha (0.8f));
     g.drawText ("PRESET", Rectangle<float> (236, 549, 60, 20), Justification::centredRight);

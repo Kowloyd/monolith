@@ -100,6 +100,9 @@ public:
         static constexpr const char* e1Source = "e1.source";
         static constexpr const char* an = "e1.an.";
 
+        // MIDI router: key range and channel per engine ("route.e1.lo", ".hi", ".ch"; also ss, sw).
+        // Sound Events engine layers: "event.eng.e1.on", ".note", ".delay", ".length", ".level" (also ss, sw).
+
         // Spectral modules (one per engine). Prefix + field, e.g. "e1.spec.shift".
         static constexpr const char* e1Spec = "e1.spec.";
         static constexpr const char* evSpec = "events.spec.";
@@ -124,6 +127,13 @@ public:
     static juce::String anId (const char* field) { return juce::String (IDs::an) + field; }
     static juce::String ssId (const char* field) { return juce::String (IDs::ss) + field; }
     static juce::String swId (const char* field) { return juce::String (IDs::sw) + field; }
+    // Engines in router / event-layer order: 0 Engine One, 1 Sample Synth, 2 SuperSaw.
+    static constexpr const char* kEngineKeys[3] = { "e1", "ss", "sw" };
+    static juce::String routeId (int engine, const char* field) { return juce::String ("route.") + kEngineKeys[engine] + "." + field; }
+    static juce::String evLayerId (int engine, const char* field) { return juce::String ("event.eng.") + kEngineKeys[engine] + "." + field; }
+    // Notes started by Sound Events engine layers carry this group, so they never
+    // touch notes played from the keyboard (MPE member groups are 2..16, plain MIDI 0).
+    static constexpr int kEventLayerGroup = 1;
 
     enum class Source { Matter = 0, Analog, AnalogBody, Layer };
     Source getSource() const noexcept { return static_cast<Source> (juce::jlimit (0, 3, (int) pSource->load())); }
@@ -200,6 +210,25 @@ private:
     std::atomic<int> currentProgram { 0 };
     monolith::matter::MatterParams readParams() const noexcept;
     void handleMidi (const juce::MidiMessage& m) noexcept;
+    void engineNote (int engineIndex, bool on, int note, float velocity, int group) noexcept;
+    bool routeAccepts (int engineIndex, int note, int channel, bool checkRange) const noexcept;
+
+    // Sound Events engine layers: notes scheduled at a trigger, fired from renderRange.
+    struct ScheduledNote
+    {
+        int engine = 0, note = 60, samplesLeft = 0;
+        float velocity = 0.0f;
+        bool on = true, active = false;
+        uint32_t id = 0;        // a note-on and its note-off share the id
+        bool sounding = false;  // note-offs: their note-on has fired
+    };
+    uint32_t nextScheduleId = 0;
+    std::array<ScheduledNote, 96> scheduled {};
+    void scheduleEngineLayers (int triggerNote, float velocity) noexcept;
+    void fireScheduled() noexcept;
+    void advanceScheduled (int samples) noexcept;
+    std::atomic<float>* pRoute[3][3] {};    // [engine][lo, hi, ch]
+    std::atomic<float>* pEvLayer[3][5] {};  // [engine][on, note, delay, length, level]
     void renderRange (int start, int end) noexcept;
     void controlTick() noexcept;
     float lfoRateHz (int index, float rateMod) const noexcept;

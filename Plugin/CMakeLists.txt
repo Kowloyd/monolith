@@ -34,6 +34,7 @@ target_sources (MONOLITH PRIVATE
     SampleLibrary.cpp
     SampleSynthPage.cpp
     SuperSawPage.cpp
+    PresetBrowser.cpp
     Widgets.cpp
     MonolithLookAndFeel.cpp)
 
@@ -69,6 +70,7 @@ if (MONOLITH_BUILD_GUI_SNAPSHOT)
     SampleLibrary.cpp
     SampleSynthPage.cpp
     SuperSawPage.cpp
+    PresetBrowser.cpp
         Widgets.cpp
         MonolithLookAndFeel.cpp)
     target_include_directories (gui_snapshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -91,6 +93,7 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
     SampleLibrary.cpp
     SampleSynthPage.cpp
     SuperSawPage.cpp
+    PresetBrowser.cpp
         Widgets.cpp
         MonolithLookAndFeel.cpp)
     target_include_directories (plugin_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -113,6 +116,7 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
     SampleLibrary.cpp
     SampleSynthPage.cpp
     SuperSawPage.cpp
+    PresetBrowser.cpp
         Widgets.cpp
         MonolithLookAndFeel.cpp)
     target_include_directories (plugin_render PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -135,7 +139,8 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
         PresetManager.cpp
         SampleLibrary.cpp
         SampleSynthPage.cpp
-        SuperSawPage.cpp)
+        SuperSawPage.cpp
+        PresetBrowser.cpp)
     target_include_directories (showreel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_definitions (showreel PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries (showreel PRIVATE

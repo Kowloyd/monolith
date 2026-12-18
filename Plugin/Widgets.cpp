@@ -294,3 +294,29 @@ void LevelBar::paint (Graphics& g)
     }
 }
 
+
+// ============================================================================
+// ParamBar
+// ============================================================================
+
+ParamBar::ParamBar (AudioProcessorValueTreeState& state, const String& paramId, const String& c) : caption (c)
+{
+    slider.setSliderStyle (Slider::LinearBar);
+    slider.setColour (Slider::trackColourId, Palette::petrolBlue.withAlpha (0.6f));
+    slider.setColour (Slider::backgroundColourId, Colours::black.withAlpha (0.45f));
+    slider.setColour (Slider::textBoxTextColourId, Palette::cashmere);
+    slider.setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+    slider.setVelocityBasedMode (true);
+    addAndMakeVisible (slider);
+    attachment = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (state, paramId, slider);
+    slider.updateText();
+}
+
+void ParamBar::resized() { slider.setBounds (getLocalBounds().withTrimmedTop (16)); }
+
+void ParamBar::paint (Graphics& g)
+{
+    g.setColour (Palette::cashmere.withAlpha (0.85f));
+    g.setFont (uiFont (10.5f, true));
+    g.drawText (caption.toUpperCase(), getLocalBounds().removeFromTop (14), Justification::centredLeft);
+}

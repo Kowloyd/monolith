@@ -271,6 +271,7 @@ PresetInfo PresetManager::factoryInfo (int index)
     info.scope = f.scope;
     info.factory = true;
     info.factoryIndex = index;
+    info.bank = "Factory";
     return info;
 }
 
@@ -311,21 +312,31 @@ void PresetManager::refresh()
     if (! userFolder.isDirectory())
         return;
 
+    // Bank = the sub-folder (one level), or "User" for files directly in the preset folder.
     Array<PresetInfo> user;
-    for (const auto& entry : RangedDirectoryIterator (userFolder, false, String ("*") + kExtension, File::findFiles))
+    for (const auto& entry : RangedDirectoryIterator (userFolder, true, String ("*") + kExtension, File::findFiles))
     {
-        const auto xml = parseXML (entry.getFile());
+        const auto file = entry.getFile();
+        const auto parent = file.getParentDirectory();
+        if (parent != userFolder && parent.getParentDirectory() != userFolder)
+            continue;   // deeper folders are not banks
+        const auto xml = parseXML (file);
         if (xml == nullptr || ! xml->hasTagName (kPresetTag.toString()))
             continue;
         PresetInfo info;
-        info.name = xml->getStringAttribute ("name", entry.getFile().getFileNameWithoutExtension());
+        info.name = xml->getStringAttribute ("name", file.getFileNameWithoutExtension());
         info.category = xml->getStringAttribute ("category", "User");
         info.scope = scopeFromTag (xml->getStringAttribute ("scope"));
         info.factory = false;
-        info.file = entry.getFile();
+        info.bank = parent == userFolder ? String ("User") : parent.getFileName();
+        info.file = file;
         user.add (info);
     }
-    std::sort (user.begin(), user.end(), [] (const PresetInfo& a, const PresetInfo& b) { return a.name.compareNatural (b.name) < 0; });
+    std::sort (user.begin(), user.end(), [] (const PresetInfo& a, const PresetInfo& b)
+    {
+        if (a.bank != b.bank) return a.bank == "User" || (b.bank != "User" && a.bank.compareNatural (b.bank) < 0);
+        return a.name.compareNatural (b.name) < 0;
+    });
     list.addArray (user);
 }
 
@@ -437,20 +448,44 @@ bool PresetManager::load (int index)
     return info.factory ? loadFactory (info.factoryIndex) : loadFile (info.file);
 }
 
-File PresetManager::fileFor (const String& name) const
+File PresetManager::fileFor (const String& name, const String& bank) const
 {
-    return userFolder.getChildFile (legalFileName (name) + kExtension);
+    const auto b = legalFileName (bank);
+    const auto folder = b.isEmpty() || b == "User" ? userFolder : userFolder.getChildFile (b);
+    return folder.getChildFile (legalFileName (name) + kExtension);
 }
 
-Result PresetManager::save (const String& name, const String& category, PresetScope scope, bool overwrite)
+StringArray PresetManager::banks() const
+{
+    StringArray b { "Factory", "User" };
+    for (const auto& p : list)
+        b.addIfNotAlreadyThere (p.bank);
+    return b;
+}
+
+StringArray PresetManager::categories (const String& bank) const
+{
+    StringArray c;
+    for (const auto& p : list)
+        if (bank.isEmpty() || p.bank == bank)
+            c.addIfNotAlreadyThere (p.category);
+    c.sortNatural();
+    return c;
+}
+
+Result PresetManager::save (const String& name, const String& category, PresetScope scope, bool overwrite, const String& bank)
 {
     const auto clean = legalFileName (name);
     if (clean.isEmpty())
         return Result::fail ("The preset needs a name.");
-    if (! userFolder.createDirectory())
-        return Result::fail ("Could not create the preset folder: " + userFolder.getFullPathName());
+    const auto bankName = legalFileName (bank);
+    if (bankName.equalsIgnoreCase ("Factory"))
+        return Result::fail ("\"Factory\" is the built-in bank; choose another bank name.");
+    const auto folder = bankName.isEmpty() || bankName == "User" ? userFolder : userFolder.getChildFile (bankName);
+    if (! folder.createDirectory())
+        return Result::fail ("Could not create the preset folder: " + folder.getFullPathName());
 
-    const auto file = fileFor (clean);
+    const auto file = fileFor (clean, bankName);
     if (file.existsAsFile() && ! overwrite)
         return Result::fail ("exists");
 

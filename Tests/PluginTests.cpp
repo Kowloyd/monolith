@@ -1156,6 +1156,175 @@ static void testSuperSawThroughPlugin()
     }
 }
 
+// Renders and returns the main output's left channel.
+static std::vector<float> renderLeft (MonolithProcessor& p, double seconds, std::function<void (MidiBuffer&, int)> midiAt = {})
+{
+    AudioBuffer<float> buffer (p.getTotalNumOutputChannels(), 256);
+    std::vector<float> out;
+    for (int pos = 0; pos < (int) (seconds * 48000.0); pos += 256)
+    {
+        MidiBuffer midi;
+        if (midiAt) midiAt (midi, pos);
+        buffer.clear();
+        p.processBlock (buffer, midi);
+        out.insert (out.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + 256);
+    }
+    return out;
+}
+
+static void testPresetBanks()
+{
+    MonolithProcessor p;
+    const auto folder = File::getSpecialLocation (File::tempDirectory).getChildFile ("monolith_banks_test");
+    folder.deleteRecursively();
+    p.presets.setUserFolder (folder);
+    setParam (p, IDs::morph, 0.42f);
+    CHECK (p.presets.save ("Rain Glass", "Textures", PresetScope::Patch, false, "Cinema").wasOk(), "a preset saves into a new bank");
+    CHECK (p.presets.save ("Loose", "Misc", PresetScope::Patch, false).wasOk(), "and one into the User bank");
+    CHECK (p.presets.save ("Nope", "Misc", PresetScope::Patch, false, "Factory").failed(), "the Factory bank is read-only");
+    p.presets.refresh();
+    const auto banks = p.presets.banks();
+    CHECK (banks.contains ("Factory") && banks.contains ("User") && banks.contains ("Cinema"), "banks: Factory, User and the new folder");
+    CHECK (p.presets.categories ("Cinema") == StringArray { "Textures" } && p.presets.categories().contains ("Metal"),
+           "categories per bank, and across all banks");
+    int index = -1;
+    for (int i = 0; i < p.presets.presets().size(); ++i)
+        if (p.presets.presets()[i].name == "Rain Glass") index = i;
+    CHECK (index >= 0 && p.presets.presets()[index].bank == "Cinema", "the preset knows its bank");
+    setParam (p, IDs::morph, 0.0f);
+    CHECK (p.presets.load (index) && std::fabs (p.apvts.getRawParameterValue (IDs::morph)->load() - 0.42f) < 1.0e-3f, "and loads from it");
+    folder.deleteRecursively();
+}
+
+static void testMidiRouter()
+{
+    // Split: Engine One below C4, SuperSaw from C4 up (MIDI TO: All Three Engines).
+    {
+        MonolithProcessor p;
+        setParam (p, IDs::mode, 6.0f);
+        setParam (p, MonolithProcessor::routeId (0, "hi").toRawUTF8(), 59.0f);
+        setParam (p, MonolithProcessor::routeId (2, "lo").toRawUTF8(), 60.0f);
+        prepare (p, 48000.0, 512);
+        render (p, 48000.0, 512, 0.5, noteAtStart (48, 110));
+        const float e1Low = p.engineOneRms.load(), swLow = p.superSawRms.load();
+        render (p, 48000.0, 512, 0.1, [] (MidiBuffer& m, int pos) { if (pos == 0) m.addEvent (MidiMessage::allNotesOff (1), 0); });
+        render (p, 48000.0, 512, 3.0);
+        render (p, 48000.0, 512, 0.5, noteAtStart (72, 110));
+        const float e1High = p.engineOneRms.load(), swHigh = p.superSawRms.load();
+        CHECK (e1Low > 1.0e-4f && swLow < 1.0e-6f, "key split: C3 goes to Engine One only (E1 %.4f, saw %.6f)", (double) e1Low, (double) swLow);
+        CHECK (swHigh > 1.0e-3f && e1High < 1.0e-4f, "key split: C5 goes to the SuperSaw only (saw %.4f, E1 %.6f)", (double) swHigh, (double) e1High);
+    }
+    // Channels: Engine One on channel 1, SuperSaw on channel 2.
+    {
+        MonolithProcessor p;
+        setParam (p, IDs::mode, 5.0f);
+        setParam (p, MonolithProcessor::routeId (0, "ch").toRawUTF8(), 1.0f);
+        setParam (p, MonolithProcessor::routeId (2, "ch").toRawUTF8(), 2.0f);
+        setParam (p, MonolithProcessor::swId ("aenv.release").toRawUTF8(), 0.02f);
+        prepare (p, 48000.0, 512);
+        render (p, 48000.0, 512, 0.5, [] (MidiBuffer& m, int pos) { if (pos == 0) m.addEvent (MidiMessage::noteOn (2, 60, (uint8) 110), 0); });
+        CHECK (p.superSawRms.load() > 1.0e-3f && p.engineOneRms.load() < 1.0e-6f, "channel 2 reaches only the SuperSaw");
+        // Both play note 60 (one per channel); the note-off on channel 2 must leave Engine One's note alone.
+        render (p, 48000.0, 512, 0.3, [] (MidiBuffer& m, int pos) { if (pos == 0) m.addEvent (MidiMessage::noteOn (1, 60, (uint8) 110), 0); });
+        render (p, 48000.0, 512, 0.5, [] (MidiBuffer& m, int pos) { if (pos == 0) m.addEvent (MidiMessage::noteOff (2, 60), 0); });
+        CHECK (p.superSawRms.load() < 1.0e-5f && p.engineOneRms.load() > 1.0e-4f, "note-off on channel 2 ends only the SuperSaw note (saw %.6f, E1 %.4f)",
+               (double) p.superSawRms.load(), (double) p.engineOneRms.load());
+    }
+}
+
+static void testEventEngineLayers()
+{
+    // MIDI TO Sound Events + a SuperSaw layer: +12 st, 250 ms late, 500 ms long.
+    MonolithProcessor p;
+    setParam (p, IDs::mode, 1.0f);
+    setParam (p, MonolithProcessor::evLayerId (2, "on").toRawUTF8(), 1.0f);
+    setParam (p, MonolithProcessor::evLayerId (2, "note").toRawUTF8(), 12.0f);
+    setParam (p, MonolithProcessor::evLayerId (2, "delay").toRawUTF8(), 0.25f);
+    setParam (p, MonolithProcessor::evLayerId (2, "length").toRawUTF8(), 0.5f);
+    setParam (p, MonolithProcessor::swId ("aenv.release").toRawUTF8(), 0.05f);
+    prepare (p, 48000.0, 256);
+    float during = 0.0f, pitch = -1.0f;
+    for (int block = 0; block < (int) (2.0 * 48000 / 256); ++block)
+    {
+        render (p, 48000.0, 256, 256.0 / 48000.0, [block] (MidiBuffer& m, int) { if (block == 0) m.addEvent (MidiMessage::noteOn (1, 60, (uint8) 120), 0); });
+        const double t = (block + 1) * 256.0 / 48000.0;
+        if (t > 0.3 && t < 0.7) { during = std::max (during, p.superSawRms.load()); if (pitch < 0.0f) pitch = p.supersaw.currentPitch(); }
+    }
+    CHECK (during > 1.0e-3f, "the event plays a SuperSaw note (rms %.4f)", (double) during);
+    CHECK (std::fabs (pitch - 72.0f) < 0.01f, "trigger C4 + 12 st = C5 on the SuperSaw (%.2f)", (double) pitch);
+    CHECK (p.supersaw.activeVoiceCount() == 0, "the layer's note ends after its length");
+
+    // Before the delay: silent.
+    MonolithProcessor q;
+    setParam (q, IDs::mode, 1.0f);
+    setParam (q, MonolithProcessor::evLayerId (2, "on").toRawUTF8(), 1.0f);
+    setParam (q, MonolithProcessor::evLayerId (2, "delay").toRawUTF8(), 0.25f);
+    setParam (q, IDs::evVolume, -60.0f);   // the event's own layers out of the way
+    prepare (q, 48000.0, 256);
+    render (q, 48000.0, 256, 0.2, noteAtStart (60, 120));
+    CHECK (q.supersaw.activeVoiceCount() == 0 && q.superSawRms.load() < 1.0e-6f, "nothing from the layer before its delay");
+
+    // Fast retriggers with long notes, then all done: no stuck notes on any engine.
+    MonolithProcessor r;
+    setParam (r, IDs::mode, 1.0f);
+    for (int e = 0; e < 3; ++e)
+    {
+        setParam (r, MonolithProcessor::evLayerId (e, "on").toRawUTF8(), 1.0f);
+        setParam (r, MonolithProcessor::evLayerId (e, "length").toRawUTF8(), 0.8f);
+    }
+    setParam (r, MonolithProcessor::swId ("aenv.release").toRawUTF8(), 0.05f);
+    setParam (r, MonolithProcessor::anId ("aenv.release").toRawUTF8(), 0.05f);
+    prepare (r, 48000.0, 512);
+    render (r, 48000.0, 512, 1.0, [] (MidiBuffer& m, int pos)
+    {
+        if (pos % 4096 == 0) m.addEvent (MidiMessage::noteOn (1, 60, (uint8) 100), 0);
+    });
+    render (r, 48000.0, 512, 8.0);
+    CHECK (r.supersaw.activeVoiceCount() == 0 && r.sampler.activeVoiceCount() == 0, "retriggered layers leave no stuck notes (saw %d, samples %d)",
+           r.supersaw.activeVoiceCount(), r.sampler.activeVoiceCount());
+}
+
+static void testMpeOnAllEngines()
+{
+    // MPE +-24: two notes on member channels; bending channel 2 by +2 st moves only that note.
+    auto check = [] (const char* name, std::function<void (MonolithProcessor&)> setup)
+    {
+        MonolithProcessor p;
+        setParam (p, IDs::mpe, 1.0f);
+        setup (p);
+        const int bend = 8192 + (int) std::lround (2.0 / 24.0 * 8192.0);
+        const auto x = renderLeft (p, 1.5, [bend] (MidiBuffer& m, int pos)
+        {
+            if (pos == 0) { m.addEvent (MidiMessage::noteOn (2, 57, (uint8) 110), 0); m.addEvent (MidiMessage::noteOn (3, 64, (uint8) 110), 0); }
+            if (pos == 24064) m.addEvent (MidiMessage::pitchWheel (2, bend), 0);
+        });
+        const size_t a = 36000, n = 32768;
+        const double bent = toneDb (x, a, n, 220.0 * std::exp2 (2.0 / 12.0)), unbent = toneDb (x, a, n, 220.0), other = toneDb (x, a, n, 329.63);
+        CHECK (bent - unbent > 20.0 && other - unbent > 20.0, "%s: MPE bend moves only its note (bent %.1f, old pitch %.1f, other note %.1f dB)",
+               name, bent, unbent, other);
+    };
+    check ("SuperSaw", [] (MonolithProcessor& p)
+    {
+        setParam (p, IDs::mode, 4.0f);
+        setParam (p, MonolithProcessor::swId ("density").toRawUTF8(), 1.0f);
+        setParam (p, MonolithProcessor::swId ("drift").toRawUTF8(), 0.0f);
+        prepare (p, 48000.0, 256);
+    });
+    const auto folder = sampleTestFolder ("mpe");
+    WavAudioFormat wav;
+    const auto file = folder.getChildFile ("sine220.wav");
+    AudioBuffer<float> sine (1, 96000);
+    for (int i = 0; i < 96000; ++i) sine.setSample (0, i, 0.5f * (float) std::sin (2.0 * M_PI * 220.0 * i / 48000.0));
+    writeAudio (file, wav, sine, 24);
+    check ("Sample Synth", [&file] (MonolithProcessor& p)
+    {
+        setParam (p, IDs::mode, 2.0f);
+        prepare (p, 48000.0, 256);
+        addZoneAndWait (p, file, 57);
+    });
+    folder.deleteRecursively();
+}
+
 static void testOldProjectLoads()
 {
     // A v0.2 project: schema 1, no mixer parameters.
@@ -1289,6 +1458,10 @@ int main()
         { "Sample Synth: granular through the plugin",       testGranularThroughPlugin },
         { "Sample Synth: transform modes through the plugin", testTransformThroughPlugin },
         { "SuperSaw through the plugin",                     testSuperSawThroughPlugin },
+        { "MIDI router: key split and channels",             testMidiRouter },
+        { "presets: banks and categories",                   testPresetBanks },
+        { "Sound Events: layers on the three engines",       testEventEngineLayers },
+        { "MPE on the SuperSaw and the Sample Synth",        testMpeOnAllEngines },
         { "old v0.2 project loads",                        testOldProjectLoads },
         { "sample rates 44.1-192 kHz, blocks 1-4096",      testBlockSizesAndRates },
         { "sample-accurate MIDI",                          testSampleAccurateMidi },

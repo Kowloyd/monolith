@@ -144,9 +144,22 @@ int main (int argc, char** argv)
     if (monolithEditor != nullptr) { monolithEditor->sawPage().showSubPage (0); monolithEditor->openEdit (Page::SuperSaw); }
     if (! renderPage ("_supersaw_edit"))
         return 1;
+    if (monolithEditor != nullptr) { monolithEditor->showPage (Page::Events); monolithEditor->eventsPage().showEngineLayers (true); }
+    if (! renderPage ("_events_layers"))
+        return 1;
+    if (monolithEditor != nullptr) monolithEditor->eventsPage().showEngineLayers (false);
+    if (auto* prm = processor.apvts.getParameter (MonolithProcessor::routeId (0, "hi")))
+        prm->setValueNotifyingHost (prm->convertTo0to1 (59.0f));   // a split, to show the router line
     if (monolithEditor != nullptr) monolithEditor->showPage (Page::Mixer);
+    if (monolithEditor != nullptr) monolithEditor->updateIndicators();   // router line under the strips
     if (! renderPage ("_mixer"))
         return 1;
+    if (auto* prm = processor.apvts.getParameter (MonolithProcessor::routeId (0, "hi")))
+        prm->setValueNotifyingHost (prm->convertTo0to1 (127.0f));
+    if (monolithEditor != nullptr) monolithEditor->openPresetBrowser();
+    if (! renderPage ("_presets"))
+        return 1;
+    if (monolithEditor != nullptr) monolithEditor->showPage (Page::Mixer);   // closes nothing; next page resets
     if (monolithEditor != nullptr) { monolithEditor->showPage (Page::EngineOne); monolithEditor->openEdit (Page::EngineOne); }
     if (! renderPage ("_edit"))
         return 1;

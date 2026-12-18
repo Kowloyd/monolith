@@ -21,13 +21,14 @@
 // defaults for the rest, so an older preset sounds as it did when it was saved.
 // Unknown IDs (from a newer version) are ignored.
 //
-// Factory presets live in the code; user presets are XML files (.monolith) in
-// Documents/MONOLITH/Presets. Factory patch presets are also the host's programs.
+// Factory presets live in the code (bank "Factory"); user presets are XML files (.monolith) in
+// Documents/MONOLITH/Presets (bank "User") or in its sub-folders (one bank per folder).
+// Every preset has a category. Factory patch presets are also the host's programs.
 enum class PresetScope { Patch = 0, EngineOne, Events, SampleSynth, SuperSaw };
 
 struct PresetInfo
 {
-    juce::String name, category;
+    juce::String name, category, bank;
     PresetScope scope = PresetScope::Patch;
     bool factory = true;
     int factoryIndex = -1;   // factory presets
@@ -60,8 +61,13 @@ public:
     bool load (int index);
     bool loadFactory (int factoryIndex);
     bool loadFile (const juce::File& file);
-    juce::Result save (const juce::String& name, const juce::String& category, PresetScope scope, bool overwrite);
-    juce::File fileFor (const juce::String& name) const;
+    juce::Result save (const juce::String& name, const juce::String& category, PresetScope scope, bool overwrite,
+                       const juce::String& bank = "User");
+    juce::File fileFor (const juce::String& name, const juce::String& bank = "User") const;
+
+    // Banks and categories present in the list ("Factory" and "User" always exist).
+    juce::StringArray banks() const;
+    juce::StringArray categories (const juce::String& bank = {}) const;   // empty bank = all banks
 
     juce::String currentName() const;
     int indexOfCurrent() const;

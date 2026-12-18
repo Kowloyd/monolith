@@ -90,6 +90,20 @@ private:
     float vu = -20.0f;
 };
 
+// Compact horizontal parameter bar: a caption above, the value inside the bar.
+class ParamBar final : public juce::Component
+{
+public:
+    ParamBar (juce::AudioProcessorValueTreeState& state, const juce::String& paramId, const juce::String& caption);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+
+private:
+    juce::String caption;
+    juce::Slider slider;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+};
+
 // Vertical segmented level bar for mixer channels (-60..0 dBFS, RMS with 300 ms ballistics).
 class LevelBar final : public juce::Component
 {

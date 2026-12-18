@@ -486,6 +486,46 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
                          StringArray { "Main", "SuperSaw Out" }, 0));
     }
 
+    // MIDI router (Phase 7): key range and channel per engine. Full range + Omni = as before.
+    {
+        StringArray channels { "Omni" };
+        for (int c = 1; c <= 16; ++c) channels.add ("Ch " + String (c));
+        auto noteText = [] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3); };
+        const char* names[3] = { "Engine One", "Sample Synth", "SuperSaw" };
+        for (int e = 0; e < 3; ++e)
+        {
+            const String n (names[e]);
+            p.push_back (std::make_unique<AudioParameterInt> (ParameterID { MonolithProcessor::routeId (e, "lo"), 1 }, n + " Key Low", 0, 127, 0,
+                             AudioParameterIntAttributes().withStringFromValueFunction (noteText)));
+            p.push_back (std::make_unique<AudioParameterInt> (ParameterID { MonolithProcessor::routeId (e, "hi"), 1 }, n + " Key High", 0, 127, 127,
+                             AudioParameterIntAttributes().withStringFromValueFunction (noteText)));
+            p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { MonolithProcessor::routeId (e, "ch"), 1 }, n + " MIDI Channel", channels, 0));
+        }
+    }
+
+    // Sound Events engine layers (Phase 7): each event can also play a note on the three engines.
+    {
+        const char* names[3] = { "Engine One", "Sample Synth", "SuperSaw" };
+        auto secs = [] (float v, int) { return v < 1.0f ? String (juce::roundToInt (v * 1000.0f)) + " ms" : String (v, 2) + " s"; };
+        for (int e = 0; e < 3; ++e)
+        {
+            const String n = String ("Event Layer ") + names[e];
+            p.push_back (std::make_unique<SwitchParameter> (ParameterID { MonolithProcessor::evLayerId (e, "on"), 1 }, n + " On", false));
+            p.push_back (std::make_unique<AudioParameterInt> (ParameterID { MonolithProcessor::evLayerId (e, "note"), 1 }, n + " Note", -48, 48, 0,
+                             AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return (v > 0 ? "+" : "") + String (v) + " st"; })));
+            NormalisableRange<float> delay (0.0f, 4.0f);
+            delay.setSkewForCentre (0.5f);
+            p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { MonolithProcessor::evLayerId (e, "delay"), 1 }, n + " Delay", delay, 0.0f,
+                             AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+            NormalisableRange<float> len (0.05f, 10.0f);
+            len.setSkewForCentre (1.0f);
+            p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { MonolithProcessor::evLayerId (e, "length"), 1 }, n + " Length", len, 1.0f,
+                             AudioParameterFloatAttributes().withStringFromValueFunction (secs)));
+            p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { MonolithProcessor::evLayerId (e, "level"), 1 }, n + " Velocity",
+                             NormalisableRange<float> (0.0f, 1.0f), 0.8f, AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        }
+    }
+
     // Spectral module per engine (OFF by default)
     for (const auto& [prefix, engineName] : { std::pair<const char*, const char*> { IDs::e1Spec, "Engine One" },
                                               std::pair<const char*, const char*> { IDs::evSpec, "Events" },
@@ -624,6 +664,13 @@ MonolithProcessor::MonolithProcessor()
     pSw.resize (SwFieldCount);
     for (int f = 0; f < SwFieldCount; ++f)
         pSw[(size_t) f] = apvts.getRawParameterValue (swId (kSwFields[f]));
+    for (int e = 0; e < 3; ++e)
+    {
+        const char* rf[3] = { "lo", "hi", "ch" };
+        const char* lf[5] = { "on", "note", "delay", "length", "level" };
+        for (int f = 0; f < 3; ++f) pRoute[e][f] = apvts.getRawParameterValue (routeId (e, rf[f]));
+        for (int f = 0; f < 5; ++f) pEvLayer[e][f] = apvts.getRawParameterValue (evLayerId (e, lf[f]));
+    }
     sawCustomChanged();
     presets.onSawCustomLoaded = [this] { sawCustomChanged(); };
     pSwOn = apvts.getRawParameterValue (IDs::swOn);
@@ -682,6 +729,8 @@ bool MonolithProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 
 void MonolithProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    for (auto& sn : scheduled)
+        sn.active = false;
     engine.prepare ({ sampleRate, samplesPerBlock });
     engine.setParams (readParams());
     engine.reset();
@@ -962,6 +1011,112 @@ int MonolithProcessor::mpeBendRange() const noexcept
     return ranges[juce::jlimit (0, 3, (int) pMpe->load())];
 }
 
+bool MonolithProcessor::routeAccepts (int e, int note, int channel, bool checkRange) const noexcept
+{
+    // With MPE on, notes arrive on member channels 2-16: the channel filter would break that, so it is skipped.
+    const int ch = (int) pRoute[e][2]->load();
+    if (ch > 0 && mpeBendRange() == 0 && ch != channel)
+        return false;
+    if (! checkRange)
+        return true;
+    const int lo = (int) pRoute[e][0]->load(), hi = (int) pRoute[e][1]->load();
+    return note >= std::min (lo, hi) && note <= std::max (lo, hi);
+}
+
+void MonolithProcessor::engineNote (int e, bool on, int note, float velocity, int group) noexcept
+{
+    if (e == 1)
+    {
+        if (on) sampler.noteOn (note, velocity, group);
+        else    sampler.noteOff (note, group);
+        return;
+    }
+    if (e == 2)
+    {
+        if (on) supersaw.noteOn (note, velocity, group);
+        else    supersaw.noteOff (note, group);
+        return;
+    }
+    if (! on)
+    {
+        engine.noteOff (note, group);
+        analog.noteOff (note, group);
+        return;
+    }
+    switch (getSource())
+    {
+        case Source::Matter:     engine.noteOn (note, velocity, group); break;
+        case Source::Analog:     analog.noteOn (note, velocity, group); break;
+        case Source::AnalogBody: bodyLink.noteOn (note, velocity, group); break;
+        case Source::Layer:
+            engine.noteOn (note, velocity, group);
+            analog.noteOn (note, velocity, group);
+            break;
+    }
+}
+
+void MonolithProcessor::scheduleEngineLayers (int triggerNote, float velocity) noexcept
+{
+    for (int e = 0; e < 3; ++e)
+    {
+        if (pEvLayer[e][0]->load() < 0.5f)
+            continue;
+        const int note = juce::jlimit (0, 127, triggerNote + (int) pEvLayer[e][1]->load());
+        const int delay = (int) (pEvLayer[e][2]->load() * sampleRateF);
+        const int length = std::max (1, (int) (pEvLayer[e][3]->load() * sampleRateF));
+        const float vel = juce::jlimit (0.01f, 1.0f, pEvLayer[e][4]->load() * (0.4f + 0.6f * velocity));
+        // Both halves or nothing: a note-on without its note-off would hang.
+        int free = 0;
+        for (const auto& sn : scheduled) free += sn.active ? 0 : 1;
+        if (free < 2)
+            continue;
+        const uint32_t id = ++nextScheduleId;
+        int placed = 0;
+        for (auto& sn : scheduled)
+            if (! sn.active && placed < 2)
+            {
+                sn = placed == 0 ? ScheduledNote { e, note, delay, vel, true, true, id, false }
+                                 : ScheduledNote { e, note, delay + length, 0.0f, false, true, id, false };
+                ++placed;
+            }
+    }
+    fireScheduled();   // a layer without delay starts at once
+}
+
+void MonolithProcessor::fireScheduled() noexcept
+{
+    for (auto& sn : scheduled)
+    {
+        if (! sn.active || sn.samplesLeft > 0 || ! sn.on)
+            continue;
+        // Retrigger: an earlier layer note on the same engine and key, still sounding, ends first.
+        for (auto& off : scheduled)
+            if (off.active && ! off.on && off.sounding && off.id != sn.id && off.engine == sn.engine && off.note == sn.note)
+            {
+                engineNote (off.engine, false, off.note, 0.0f, kEventLayerGroup);
+                off.active = false;
+            }
+        engineNote (sn.engine, true, sn.note, sn.velocity, kEventLayerGroup);
+        sn.active = false;
+        for (auto& off : scheduled)
+            if (off.active && ! off.on && off.id == sn.id)
+                off.sounding = true;
+    }
+    for (auto& sn : scheduled)
+        if (sn.active && ! sn.on && sn.samplesLeft <= 0)
+        {
+            engineNote (sn.engine, false, sn.note, 0.0f, kEventLayerGroup);
+            sn.active = false;
+        }
+}
+
+void MonolithProcessor::advanceScheduled (int samples) noexcept
+{
+    for (auto& sn : scheduled)
+        if (sn.active)
+            sn.samplesLeft -= samples;
+}
+
 // MPE (lower zone): channel 1 is the master channel (global bend, pedals, wheel),
 // channels 2-16 carry one note each with its own bend, pressure and timbre.
 // Engine One keeps those notes apart by "group" = member channel.
@@ -986,31 +1141,30 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         ++heldNotes;
         modEnv.gate (true);
 
-        // Sound Events: every note starts a new variation; C3 (60) = original pitch.
-        if (toSampler)
-            sampler.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
-        if (toSaw)
-            supersaw.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
+        // Each engine gets the note if MIDI TO includes it and its router (key range, channel) accepts it.
+        const int note = m.getNoteNumber();
+        const float vel = m.getFloatVelocity();
+        if (toSampler && routeAccepts (1, note, channel, true))
+            engineNote (1, true, note, vel, group);
+        if (toSaw && routeAccepts (2, note, channel, true))
+            engineNote (2, true, note, vel, group);
         if (eventMode)
-            events.trigger (static_cast<float> (m.getNoteNumber() - 60), m.getFloatVelocity());
-        else if (toEngineOne)
-            switch (getSource())
-            {
-                case Source::Matter:     engine.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group); break;
-                case Source::Analog:     analog.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group); break;
-                case Source::AnalogBody: bodyLink.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group); break;
-                case Source::Layer:
-                    engine.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
-                    analog.noteOn (m.getNoteNumber(), m.getFloatVelocity(), group);
-                    break;
-            }
+        {
+            // Sound Events: every note starts a new variation; C3 (60) = original pitch.
+            events.trigger (static_cast<float> (note - 60), vel);
+            scheduleEngineLayers (note, vel);
+        }
+        else if (toEngineOne && routeAccepts (0, note, channel, true))
+            engineNote (0, true, note, vel, group);
     }
     else if (m.isNoteOff())
     {
-        engine.noteOff (m.getNoteNumber(), group);   // events are one-shots: note-off is ignored
-        analog.noteOff (m.getNoteNumber(), group);
-        sampler.noteOff (m.getNoteNumber(), group);
-        supersaw.noteOff (m.getNoteNumber(), group);
+        // Note-offs follow the channel filter but not the key range (a range changed
+        // while a note is held must not leave it hanging). Events are one-shots.
+        const int note = m.getNoteNumber();
+        for (int e = 0; e < 3; ++e)
+            if (routeAccepts (e, note, channel, false))
+                engineNote (e, false, note, 0.0f, group);
         heldNotes = juce::jmax (0, heldNotes - 1);
         if (heldNotes == 0)
             modEnv.gate (false);
@@ -1078,6 +1232,7 @@ void MonolithProcessor::handleMidi (const juce::MidiMessage& m) noexcept
         sampler.allNotesOff();
         supersaw.allNotesOff();
         events.stopAll();
+        for (auto& sn : scheduled) sn.active = false;
         heldNotes = 0;
         modEnv.gate (false);
     }
@@ -1223,7 +1378,12 @@ void MonolithProcessor::renderRange (int start, int end) noexcept
             controlIndex = 0;
         }
 
-        const int n = juce::jmin (controlCountdown, end - pos, scratchCapacity);
+        int n = juce::jmin (controlCountdown, end - pos, scratchCapacity);
+        // Scheduled event-layer notes: stop the chunk at the next one so it starts on time.
+        fireScheduled();
+        for (const auto& sn : scheduled)
+            if (sn.active && sn.samplesLeft > 0)
+                n = std::min (n, sn.samplesLeft);
         engineOneScratch.clear (0, n);
         eventsScratch.clear (0, n);
 
@@ -1328,6 +1488,7 @@ void MonolithProcessor::renderRange (int start, int end) noexcept
         pos += n;
         controlCountdown -= n;
         controlIndex += n;
+        advanceScheduled (n);
     }
 }
 

@@ -10,6 +10,8 @@ Novo u 0.6: **spektralni modul u svakom engine-u** (Engine One i Sound Events po
 engine-a, sve kontrole u EDIT → SPECTRAL) i EDIT prozor podijeljen u sekcije.
 Novo u 0.7: **preseti** (traka PRESET na dnu panela). Novo u 0.8: **MPE** (izbornik pored lampice ACTIVE). Novo u 0.9: **analogna sekcija Engine One** (Faza 3). Novo u 0.10: **Sample Synth**, dio 1 (Faza 4).
 Novo u 0.11: Sample Synth **GRANULAR i TRANSFORM** (Faza 5). Novo u 0.12: **SUPERSAW** engine (Faza 6). Sva tri engine-a su gotova.
+Novo u 0.13: **MIDI ruter** (opseg tipki i kanal po engine-u), **Sound Events slojevi na sva tri engine-a**,
+**banke i kategorije preseta** sa browserom (Faza 7).
 
 Jedan kod za sve platforme:
 
@@ -306,6 +308,32 @@ Provjereno testovima: alias ispod −80 dB (pila 2 kHz), sa DRIVE 50 % ispod −
 za 1–16 pila; svih 6 konfiguracija normalizovano; DENSITY 4,999 → 5,001 bez čujne promjene, prelaz 1 → 16 bez
 klikova; LP/HP/BP rade kako treba; PHASE RESET, RANDOM, FATNESS; mono / legato / glide; akord od 8 nota u Dense sa
 16 pila: oko 6 % jednog jezgra (cilj iz plana: ispod 10 %); 16 × 16 pila bez alokacije memorije.
+
+## MIDI RUTER, EVENT SLOJEVI, BANKE (Faza 7)
+
+**MIDI ruter.** MIDI TO bira koji engine-i slušaju; svaki engine još ima svoj opseg tipki (KEY LOW / KEY HIGH) i
+MIDI kanal (Omni ili 1–16), u EDIT → CHANNEL tog engine-a. Mikser ispod svakog kanala ispisuje opseg i kanal.
+- Split: npr. Engine One C-2–B2, SuperSaw C3–G8, MIDI TO *All Three Engines*. Preklopljeni opsezi = slaganje.
+- Kanal: npr. Engine One na kanalu 1, SuperSaw na kanalu 2 (dva MIDI traga u DAW-u, jedna instanca).
+- Note-off poštuje kanal, ali ne opseg (ako promijeniš opseg dok držiš notu, ona se ipak ugasi).
+- Sa uključenim MPE-om filter kanala se preskače (MPE note dolaze na kanalima 2–16); opseg tipki i dalje važi.
+- Pitch bend, sustain i ostali kontroleri idu svim engine-ima.
+
+**Sound Events slojevi na engine-ima.** Na stranici EVENTS, kartica ENGINE LAYERS (i EDIT → LAYER E1 / SAMPLE / SAW):
+svaki event može da odsvira i notu na Engine One, Sample Synth-u i SuperSaw-u, njihovim trenutnim zvukom.
+NOTE (pomak od tipke koju sviraš, ±48 st), DELAY (0–4 s), LENGTH (0,05–10 s), VELOCITY. Primjer: udarac iz
+generatora + SuperSaw "braam" oktavu niže sa 150 ms kašnjenja. Te note ne diraju note koje sviraš sa klavijature,
+a ponovljeni eventi ne ostavljaju zaglavljene note.
+
+**Banke i kategorije.** BROWSE pored SAVE otvara prozor PRESETS: kolone BANK, CATEGORY, PRESETS i filter po tipu
+(Patch, Engine One, Sound Events, Sample Synth, SuperSaw); dvoklik ili LOAD učitava. Banka je folder u folderu preseta
+(`Documents/MONOLITH/Presets/<banka>/`); fajlovi direktno u folderu su banka *User*, ugrađeni su *Factory*.
+SAVE ima polje **Bank** (upiši novo ime za novu banku). Kombinacije engine-a čuva *Patch* (sve, osim izbora izlaza).
+
+Provjereno testovima: split po tipkama, kanali i note-off po kanalu; event sloj na SuperSaw-u svira +12 st, tek poslije
+kašnjenja, i gasi se poslije trajanja; brzo ponavljanje eventa na sva tri engine-a bez zaglavljenih nota; MPE bend
+pomjera samo svoju notu na SuperSaw-u i Sample Synth-u (Engine One je provjeren u 0.8); banke, kategorije, čuvanje
+u banku, Factory je samo za čitanje.
 
 ## MPE
 
