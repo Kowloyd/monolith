@@ -37,6 +37,7 @@ enum class ModDest : int
     EventsSpecShift, EventsSpecBlur,
     E1AnCutoff, E1AnPw, E1AnOsc2Pitch,      // Engine One analog section
     SsCutoff, SsPitch, SsStart, SsVolume,   // Sample Synth
+    SsMorph, SsSpeed,                       // Sample Synth TRANSFORM (append only)
     Count
 };
 
@@ -86,8 +87,10 @@ inline const char* modDestName (ModDest d) noexcept
         case ModDest::E1AnOsc2Pitch: return "E1 Osc 2 Pitch";
         case ModDest::SsCutoff:     return "Sample Cutoff";
         case ModDest::SsPitch:      return "Sample Pitch";
-        case ModDest::SsStart:      return "Sample Start / Grain Pos";
+        case ModDest::SsStart:      return "Sample Start / Position";
         case ModDest::SsVolume:     return "Sample Volume";
+        case ModDest::SsMorph:      return "Sample Morph";
+        case ModDest::SsSpeed:      return "Sample Stretch Speed";
         case ModDest::Count:        break;
     }
     return "";
@@ -106,6 +109,8 @@ inline float modDestRange (ModDest d) noexcept
         case ModDest::SsCutoff:     return 60.0f;  // +-5 octaves
         case ModDest::SsVolume:     return 24.0f;  // dB
         case ModDest::SsStart:      return 1.0f;   // whole sample
+        case ModDest::SsMorph:      return 1.0f;   // A to B
+        case ModDest::SsSpeed:      return 2.0f;   // octaves of speed
         case ModDest::E1AnPw:       return 0.45f;   // pulse width
         case ModDest::E1Size:       return 24.0f;   // +-2 octaves of pitch
         case ModDest::E1SpecShift:

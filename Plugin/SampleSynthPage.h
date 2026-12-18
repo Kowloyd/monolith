@@ -10,7 +10,7 @@
 #include <vector>
 
 // SAMPLE SYNTH page: browser on the left; on the right the sub-pages
-// PLAY (waveform with markers, zones, playback) · GRANULAR · TRANSFORM (Phase 5)
+// PLAY (waveform with markers, zones, playback) · GRANULAR · TRANSFORM (Stretch, Scan, Scrub, Fold, Morph)
 // · SPECTRAL · FILTER/FX. Audio files can also be dropped onto the page.
 //
 // Zone edits change the zones ValueTree (message thread) and ask the loader to
@@ -112,13 +112,13 @@ private:
     WaveformView waveform;
     juce::OwnedArray<juce::TextButton> subTabs;
     juce::TextButton editButton { "EDIT" };
-    int subPage = 0, selected = 0;
+    int subPage = 0, selected = 0, shownMode = -1;
 
     // PLAY
     juce::ComboBox zoneBox, loopBox;
     juce::TextButton normaliseButton { "NORMALISE" }, trimButton { "TRIM" }, removeButton { "REMOVE" };
     juce::OwnedArray<ZoneField> fields;
-    std::vector<std::unique_ptr<juce::Component>> playControls, granularControls, spectralControls, fxControls;
+    std::vector<std::unique_ptr<juce::Component>> playControls, granularControls, transformControls, spectralControls, fxControls;
 
     bool rebuildPending = false;
     double lastEdit = 0.0;

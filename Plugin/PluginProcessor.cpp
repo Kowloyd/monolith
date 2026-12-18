@@ -67,6 +67,7 @@ enum SsField
     SsFilterType, SsCutoff, SsResonance, SsFilterDrive, SsKeyTrack,
     SsFxType, SsFxDrive, SsFxMix, SsBits, SsRate,
     SsMode, SsGrPos, SsGrScan, SsGrSpray, SsGrSize, SsGrDensity, SsGrPitch, SsGrPan, SsGrReverse, SsGrShape,
+    SsTrSpeed, SsTrFormant, SsTrPreserve, SsTrPos, SsTrFrame, SsTrWidth, SsTrInertia, SsTrMorph,
     SsFieldCount
 };
 const char* const kSsFields[SsFieldCount] = {
@@ -75,6 +76,8 @@ const char* const kSsFields[SsFieldCount] = {
     "fx.type", "fx.drive", "fx.mix", "fx.bits", "fx.rate",
     "mode", "grain.position", "grain.scan", "grain.spray", "grain.size", "grain.density", "grain.pitch", "grain.pan",
     "grain.reverse", "grain.shape",
+    "transform.speed", "transform.formant", "transform.preserve", "transform.position", "transform.frame",
+    "transform.width", "transform.inertia", "transform.morph",
 };
 
 juce::StringArray shapeNames()
@@ -335,6 +338,27 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
                          AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
         p.push_back (std::make_unique<AudioParameterChoice> (sp (SsGrShape), "Grain Shape",
                          enumNames (monolith::sample::GrainShape::Count, monolith::sample::grainShapeName), 0));
+
+        // TRANSFORM (Phase 5b): Stretch, Scan, Scrub, Fold, Morph
+        NormalisableRange<float> speedRange (0.05f, 4.0f);
+        speedRange.setSkewForCentre (1.0f);
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTrSpeed), "Stretch Speed", speedRange, 1.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 2) + "x"; })));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTrFormant), "Formant Shift", NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return (v > 0.0f ? "+" : "") + String (v, 1) + " st"; })));
+        p.push_back (std::make_unique<SwitchParameter> (sp (SsTrPreserve), "Formant Preserve", true));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTrPos), "Transform Position", NormalisableRange<float> (0.0f, 1.0f), 0.3f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
+        auto msRange = [] (float lo, float hi, float centre) { NormalisableRange<float> r (lo, hi); r.setSkewForCentre (centre); return r; };
+        auto ms = [] (float v, int) { return String (juce::roundToInt (v)) + " ms"; };
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTrFrame), "Scan Frame", msRange (5.0f, 200.0f, 30.0f), 20.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (ms)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTrWidth), "Fold Width", msRange (5.0f, 2000.0f, 150.0f), 150.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (ms)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTrInertia), "Scrub Inertia", msRange (5.0f, 3000.0f, 150.0f), 150.0f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (ms)));
+        p.push_back (std::make_unique<AudioParameterFloat> (sp (SsTrMorph), "Morph", NormalisableRange<float> (0.0f, 1.0f), 0.5f,
+                         AudioParameterFloatAttributes().withStringFromValueFunction (pct)));
 
         // Mixer channel
         NormalisableRange<float> ssVol (-60.0f, 6.0f, 0.1f);
@@ -624,6 +648,14 @@ monolith::sample::SampleParams MonolithProcessor::readSample() const noexcept
     p.granular.panSpread = v (SsGrPan);
     p.granular.reverse = v (SsGrReverse);
     p.granular.shape = static_cast<monolith::sample::GrainShape> (juce::jlimit (0, 2, (int) v (SsGrShape)));
+    p.transform.speed = v (SsTrSpeed);
+    p.transform.formant = v (SsTrFormant);
+    p.transform.formantPreserve = v (SsTrPreserve) >= 0.5f;
+    p.transform.position = v (SsTrPos);
+    p.transform.frameMs = v (SsTrFrame);
+    p.transform.widthMs = v (SsTrWidth);
+    p.transform.inertiaMs = v (SsTrInertia);
+    p.transform.morph = v (SsTrMorph);
     return p;
 }
 
@@ -912,6 +944,8 @@ void MonolithProcessor::controlTick() noexcept
         auto sp = readSample();
         sp.modPitchSemis = matrix.offset (ModDest::SsPitch);
         sp.modStart = matrix.offset (ModDest::SsStart);
+        sp.modMorph = matrix.offset (ModDest::SsMorph);
+        sp.transform.speed = juce::jlimit (0.05f, 4.0f, sp.transform.speed * std::exp2 (matrix.offset (ModDest::SsSpeed)));
         sampler.setParams (sp);
         auto v = [this] (int f) { return pSs[(size_t) f]->load(); };
         const float ssKeySemis = v (SsKeyTrack) * (float) (lastNote - 60);

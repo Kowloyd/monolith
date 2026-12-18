@@ -249,7 +249,31 @@ Provjereno testovima: na root noti reprodukcija je bit-identična izvoru (i kroz
 limitera, razlika ispod 1e-5); visina tačna na 0,5 centi i između 44,1 i 48 kHz; učitavanje fajla od 60 s ne
 usporava audio (najsporiji blok 0,3 ms od 10,7 ms budžeta); fajl se nalazi po putanji ili po otisku.
 
-GRANULAR i TRANSFORM (stretch, pitch, formant, scan, scrub, fold, morph) dolaze u Fazi 5.
+### GRANULAR i TRANSFORM (Faza 5)
+
+Izbor **Mode** (na karticama GRANULAR i TRANSFORM, i u EDIT prozoru) određuje kako zone sviraju:
+
+| Mode | Šta radi | Glavne kontrole |
+|---|---|---|
+| Classic | snimak kako je snimljen | PLAY kartica |
+| Granular | oblak zrna iz snimka | Position, Scan, Spray, Size, Density, Pitch Rnd, Pan Spread, Reverse, Grain Shape |
+| Stretch | dužina nezavisna od visine; pomjeranje formanta | Speed (0,05×–4×), Formant (±24 st), Formant Keep |
+| Scan | jedan okvir snimka postaje talasni oblik na visini tipke | Position, Scan Frame (5–200 ms) |
+| Scrub | glava prati Position sa inercijom, kao traka pod prstom; tiho kad miruje | Position, Inertia |
+| Fold | svira na visini tipke i okreće se na Position ± Fold Width | Position, Fold Width |
+| Morph | spektralni prelaz između izabrane zone i sljedeće zone | Morph (0 = ova, 1 = sljedeća) |
+
+Nove MOD destinacije: **Sample Morph** i **Sample Stretch Speed**; *Sample Start / Position* pomjera i poziciju za
+Granular, Scan, Scrub i Fold. Stretch, Scan i Morph koriste 8 unaprijed pripremljenih procesora: najviše 8 takvih
+nota istovremeno (deveta se ne pokreće), a audio nit nikad ne alocira memoriju.
+
+Provjereno testovima: Stretch na 0,5× traje duplo duže a visina ostaje unutar 5 centi; +12 st daje tačno oktavu;
+nota počinje odmah (bez kašnjenja procesora); Scan svira na frekvenciji tipke i ne pravi alias (tabela ciklusa je
+frekvencijski ograničena); Scrub ćuti kad pozicija miruje; Fold ostaje u zadatom opsegu; Morph 0 / 1 daje čistu
+zonu A / B, a 0,5 obje; nijedan način ne alocira memoriju (ni pri note-on ni pri pomjeranju parametara);
+8 Stretch glasova troši oko 13 % jednog jezgra (Linux test mašina).
+
+Stretch koristi **Signalsmith Stretch** (MIT licenca, u `ThirdParty/`); ostalo je naš kod.
 
 ## MPE
 
@@ -266,7 +290,8 @@ kanali 2–16 nose po jednu notu.
 
 ## Napomene
 
-- Licence: za ličnu upotrebu sve je besplatno (JUCE pod AGPLv3, VST3 SDK pod MIT). Ako MONOLITH
+- Licence: za ličnu upotrebu sve je besplatno (JUCE pod AGPLv3, VST3 SDK pod MIT, Signalsmith Stretch i
+  Signalsmith Linear pod MIT; tekstovi licenci su u `ThirdParty/`). Ako MONOLITH
   ikad daješ drugima, prvo treba ponovo pregledati licence.
 - Druga JUCE verzija: `-DMONOLITH_JUCE_TAG=<oznaka verzije>`, ili lokalni JUCE: `-DMONOLITH_JUCE_PATH=/putanja/do/JUCE`.
 - Vrijednosti materijala u `Engines/Matter/include/monolith/matter/Materials.h` su početne vrijednosti za

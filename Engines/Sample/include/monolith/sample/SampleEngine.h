@@ -83,7 +83,7 @@ enum class Interpolation : int { Linear = 0, Cubic, Sinc, Count };
 const char* interpolationName (Interpolation i) noexcept;
 
 // How a voice turns the recording into sound. Append only (saved in projects).
-enum class PlayMode : int { Classic = 0, Granular, Count };
+enum class PlayMode : int { Classic = 0, Granular, Stretch, Scan, Scrub, Fold, Morph, Count };
 const char* playModeName (PlayMode m) noexcept;
 
 enum class GrainShape : int { Smooth = 0, Flat, Percussive, Count };   // Hann, Tukey, fast attack
@@ -102,10 +102,27 @@ struct GranularParams
     GrainShape shape = GrainShape::Smooth;
 };
 
+// TRANSFORM modes (Phase 5).
+struct TransformParams
+{
+    float speed = 1.0f;           // Stretch: playback speed, independent of pitch (0.05..4)
+    float formant = 0.0f;         // Stretch: formant shift in semitones (-24..24)
+    bool  formantPreserve = true; // Stretch: keep the formants when the pitch moves
+    float position = 0.3f;        // Scan / Scrub / Fold: 0..1 of the zone
+    float frameMs = 20.0f;        // Scan: one wavetable frame (5..200 ms)
+    float widthMs = 150.0f;       // Fold: reflection half-width (5..2000 ms)
+    float inertiaMs = 150.0f;     // Scrub: how slowly the playhead follows (5..3000 ms)
+    float morph = 0.5f;           // Morph: 0 = this zone, 1 = the next zone of the instrument
+};
+
+// Heavy per-voice processors (time stretch, spectral morph) come from a pool made in prepare().
+struct TransformSlot;
+
 struct SampleParams
 {
     PlayMode mode = PlayMode::Classic;
     GranularParams granular {};
+    TransformParams transform {};
     Interpolation interpolation = Interpolation::Sinc;
     float attack = 0.002f, decay = 0.5f, sustain = 1.0f, release = 0.25f;   // seconds; attack 0 = instant
     float velocity = 0.7f;         // sensitivity 0..1
@@ -116,6 +133,7 @@ struct SampleParams
     // From the modulation matrix
     float modPitchSemis = 0.0f;
     float modStart = 0.0f;
+    float modMorph = 0.0f;
 };
 
 class SampleVoice
@@ -125,7 +143,9 @@ public:
 
     void prepare (float sampleRate) noexcept { outRate = sampleRate; active = false; }
     void start (const SampleInstrument* inst, const Zone* zone, int note, float velocity, int group,
-                const SampleParams& p, uint64_t order) noexcept;
+                const SampleParams& p, uint64_t order, TransformSlot* slot = nullptr, const Zone* zoneB = nullptr) noexcept;
+    TransformSlot* getSlot() const noexcept { return slot; }
+    void dropSlot() noexcept { slot = nullptr; }
     void release() noexcept { if (active && ! released) { released = true; env.gate (false); } }
     void steal() noexcept;
 
@@ -148,6 +168,15 @@ private:
     float read (const float* d, double position, Interpolation mode, float cutoffStep) const noexcept;
     void renderGranular (float* outL, float* outR, int n, const SampleParams& p, float semis, float amp, float ampStep,
                          float gl, float gr) noexcept;
+    void renderTransform (float* outL, float* outR, int n, const SampleParams& p, float semis, float amp, float ampStep,
+                          float gl, float gr) noexcept;
+    float shapeGain (float& a, float ampStep) noexcept;   // envelope step + steal fade, per sample
+
+    TransformSlot* slot = nullptr;
+    const Zone* zoneB = nullptr;
+    double phase = 0.0, scrubPos = 0.0, smoothedCentre = -1.0;
+    int foldDir = 1;
+    float dcInL = 0.0f, dcInR = 0.0f, dcOutL = 0.0f, dcOutR = 0.0f, scrubGain = 0.0f;
 
     // Granular: a cloud of short windowed reads around a travelling position.
     struct Grain
@@ -184,8 +213,9 @@ public:
     SampleEngine();
     ~SampleEngine();
 
-    void prepare (float sampleRate) noexcept;
+    void prepare (float sampleRate);   // message thread: also builds the transform pool
     void setParams (const SampleParams& p) noexcept { params = p; }
+    static constexpr int kTransformSlots = 8;   // voices that can stretch or morph at once
     const SampleParams& getParams() const noexcept { return params; }
 
     // ---- message thread ----------------------------------------------------
@@ -238,6 +268,8 @@ private:
     static constexpr int kRetiring = 8;
     std::array<SampleInstrument*, kRetiring> retiring {};
     PtrQueue incoming, outgoing;
+    std::vector<std::unique_ptr<TransformSlot>> transformPool;
+    TransformSlot* acquireSlot() noexcept;
 };
 
 } // namespace monolith::sample

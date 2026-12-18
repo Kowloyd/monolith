@@ -1,4 +1,5 @@
 #include "monolith/sample/SampleEngine.h"
+#include "TransformSlot.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,11 @@ const char* playModeName (PlayMode m) noexcept
     {
         case PlayMode::Classic:  return "Classic";
         case PlayMode::Granular: return "Granular";
+        case PlayMode::Stretch:  return "Stretch";
+        case PlayMode::Scan:     return "Scan";
+        case PlayMode::Scrub:    return "Scrub";
+        case PlayMode::Fold:     return "Fold";
+        case PlayMode::Morph:    return "Morph";
         case PlayMode::Count:    break;
     }
     return "";
@@ -187,8 +193,10 @@ int cutoffIndexFor (float step) noexcept
 // ============================================================================
 
 void SampleVoice::start (const SampleInstrument* inst, const Zone* z, int newNote, float vel, int newGroup,
-                         const SampleParams& p, uint64_t newOrder) noexcept
+                         const SampleParams& p, uint64_t newOrder, TransformSlot* newSlot, const Zone* newZoneB) noexcept
 {
+    slot = newSlot;
+    zoneB = newZoneB;
     (void) SincTables::get();
     instrument = inst;
     zone = z;
@@ -218,6 +226,29 @@ void SampleVoice::start (const SampleInstrument* inst, const Zone* z, int newNot
     playhead = 0.0;
     grainCountdown = 0.0f;
     rng.seedWith (0x6772616eULL + newOrder * 2654435761ULL);
+
+    // Transform state.
+    phase = 0.0;
+    scrubPos = 0.0;
+    smoothedCentre = -1.0;
+    foldDir = 1;
+    dcInL = dcInR = dcOutL = dcOutR = 0.0f;
+    scrubGain = 0.0f;
+    if (p.mode == PlayMode::Fold)
+        pos = (double) z->start + (double) clampf (p.transform.position + p.modStart, 0.0f, 1.0f) * (double) std::max (1, e - s - 1);
+    if (p.mode == PlayMode::Morph)
+    {
+        pos = (double) z->start;
+        phase = newZoneB != nullptr ? (double) newZoneB->start : (double) z->start;
+    }
+    if (slot != nullptr)
+    {
+        slot->stretchStarted = false;
+        if (p.mode == PlayMode::Morph)
+            slot->resetMorph();
+        if (p.mode == PlayMode::Scan)
+            slot->resetScan();
+    }
 }
 
 void SampleVoice::steal() noexcept
@@ -292,6 +323,14 @@ void SampleVoice::render (float* outL, float* outR, int n, const SampleParams& p
     const int le = std::clamp (zone->loopEndSample(), ls, end);
     const bool hasLoop = zone->loop != LoopMode::Off && le - ls >= 2;
     const int xf = std::clamp (zone->crossfade, 0, std::min (le - ls, ls - zone->start));
+    if (p.mode != PlayMode::Classic && p.mode != PlayMode::Granular)
+    {
+        renderTransform (outL, outR, n, p, semis, ampPrev, (amp - ampPrev) / (float) n, gl, gr);
+        ampPrev = amp;
+        if (released && ! env.isActive())
+            active = false;
+        return;
+    }
     if (p.mode == PlayMode::Granular)
     {
         renderGranular (outL, outR, n, p, semis, ampPrev, (amp - ampPrev) / (float) n, gl, gr);
@@ -506,8 +545,20 @@ SampleEngine::~SampleEngine()
     while (auto* p = outgoing.pop()) delete p;
 }
 
-void SampleEngine::prepare (float sr) noexcept
+void SampleEngine::prepare (float sr)
 {
+    // The transform pool (time stretch, spectral morph) is built here, never on the audio thread.
+    if (transformPool.empty() || sr != sampleRate)
+    {
+        transformPool.clear();
+        for (int i = 0; i < kTransformSlots; ++i)
+        {
+            transformPool.push_back (std::make_unique<TransformSlot>());
+            transformPool.back()->prepare (sr);
+        }
+    }
+    for (auto& slotPtr : transformPool)
+        slotPtr->inUse = false;
     sampleRate = sr;
     for (auto& v : voices)
         v.prepare (sr);
@@ -608,7 +659,24 @@ int SampleEngine::noteOn (int note, float velocity, int group) noexcept
         if (index < 0)
             return false;
         auto& v = voices[(size_t) index];
-        v.start (current, &z, note, velocity, group, params, ++counter);
+        if (auto* old = v.getSlot()) { old->inUse = false; v.dropSlot(); }   // a recycled fading voice
+
+        // Stretch and Morph borrow a heavy processor; without a free one the note is skipped.
+        TransformSlot* borrowed = nullptr;
+        if (params.mode == PlayMode::Stretch || params.mode == PlayMode::Morph || params.mode == PlayMode::Scan)
+        {
+            borrowed = acquireSlot();
+            if (borrowed == nullptr)
+                return false;
+        }
+        // Morph blends with the next zone of the instrument (itself when it is the only one).
+        const Zone* next = &z;
+        if (current->zones.size() > 1)
+        {
+            const size_t i = (size_t) (&z - current->zones.data());
+            next = &current->zones[(i + 1) % current->zones.size()];
+        }
+        v.start (current, &z, note, velocity, group, params, ++counter, borrowed, next);
         v.setBend (group > 0 ? groupBend[(size_t) (group & 15)] : 0.0f);
         return true;
     };
@@ -685,6 +753,14 @@ void SampleEngine::process (StereoView out) noexcept
         {
             const int n = std::min (SampleVoice::kSubBlock, out.numSamples - pos);
             v.render (out.left + pos, out.right + pos, n, params, globalBend);
+        }
+
+    // Voices that ended give their transform processor back.
+    for (auto& v : voices)
+        if (! v.isActive() && v.getSlot() != nullptr)
+        {
+            v.getSlot()->inUse = false;
+            v.dropSlot();
         }
 
     retireUnused();

@@ -103,6 +103,11 @@ int main (int argc, char** argv)
         if (monolithEditor != nullptr) { monolithEditor->samplePage().showSubPage (1); monolithEditor->samplePage().updateNow(); }
         if (! renderPage ("_sample_granular"))
             return 1;
+        if (auto* prm = processor.apvts.getParameter (MonolithProcessor::ssId ("mode")))
+            prm->setValueNotifyingHost (prm->convertTo0to1 (2.0f));   // Stretch
+        if (monolithEditor != nullptr) { monolithEditor->samplePage().showSubPage (2); monolithEditor->samplePage().updateNow(); }
+        if (! renderPage ("_sample_transform"))
+            return 1;
         if (monolithEditor != nullptr) monolithEditor->samplePage().showSubPage (4);
         if (! renderPage ("_sample_fx"))
             return 1;

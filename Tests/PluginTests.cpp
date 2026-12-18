@@ -995,6 +995,51 @@ static void testGranularThroughPlugin()
     folder.deleteRecursively();
 }
 
+static void testTransformThroughPlugin()
+{
+    const auto folder = sampleTestFolder ("transform");
+    WavAudioFormat wav;
+    const auto file = folder.getChildFile ("texture.wav");
+    writeAudio (file, wav, testSignal (2, 96000, 43), 24);
+    for (int mode = 2; mode <= 6; ++mode)   // Stretch, Scan, Scrub, Fold, Morph
+    {
+        MonolithProcessor p;
+        setParam (p, IDs::mode, 2.0f);
+        setParam (p, MonolithProcessor::ssId ("mode").toRawUTF8(), (float) mode);
+        setParam (p, MonolithProcessor::ssId ("transform.speed").toRawUTF8(), 0.5f);
+        setParam (p, MonolithProcessor::ssId ("transform.formant").toRawUTF8(), 4.0f);
+        prepare (p, 48000.0, 512);
+        addZoneAndWait (p, file, 60);
+        const auto held = render (p, 48000.0, 512, 1.5, [mode, &p] (MidiBuffer& m, int pos)
+        {
+            if (pos == 0) for (int n : { 48, 55, 60 }) m.addEvent (MidiMessage::noteOn (1, n, (uint8) 100), 0);
+            if (mode == 4)   // Scrub only sounds while the position moves
+                setParam (p, MonolithProcessor::ssId ("transform.position").toRawUTF8(), 0.2f + 0.6f * (float) pos / 72000.0f);
+        });
+        const String name (monolith::sample::playModeName ((monolith::sample::PlayMode) mode));
+        CHECK (held.finite && held.mainRms > 1.0e-3 && held.mainPeak <= 0.8914f,
+               "%s plays through the plugin (rms %.4f, peak %.3f)", name.toRawUTF8(), held.mainRms, (double) held.mainPeak);
+        render (p, 48000.0, 512, 0.1, [] (MidiBuffer& m, int pos)
+        {
+            if (pos == 0) for (int n : { 48, 55, 60 }) m.addEvent (MidiMessage::noteOff (1, n), 0);
+        });
+        render (p, 48000.0, 512, 2.0);
+        CHECK (p.activeVoices.load() == 0, "%s voices end after their release", name.toRawUTF8());
+
+        if (mode == 2)
+        {
+            MemoryBlock state;
+            p.getStateInformation (state);
+            MonolithProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            const float speed = q.apvts.getRawParameterValue (MonolithProcessor::ssId ("transform.speed"))->load();
+            const float qmode = q.apvts.getRawParameterValue (MonolithProcessor::ssId ("mode"))->load();
+            CHECK (std::fabs (speed - 0.5f) < 1.0e-3f && (int) qmode == 2, "transform settings are saved with the project");
+        }
+    }
+    folder.deleteRecursively();
+}
+
 static void testOldProjectLoads()
 {
     // A v0.2 project: schema 1, no mixer parameters.
@@ -1126,6 +1171,7 @@ int main()
         { "Sample Synth: projects, moved files (hash)",       testSampleStateAndRelocation },
         { "Sample Synth: presets, outputs",                   testSamplePresetsAndRouting },
         { "Sample Synth: granular through the plugin",       testGranularThroughPlugin },
+        { "Sample Synth: transform modes through the plugin", testTransformThroughPlugin },
         { "old v0.2 project loads",                        testOldProjectLoads },
         { "sample rates 44.1-192 kHz, blocks 1-4096",      testBlockSizesAndRates },
         { "sample-accurate MIDI",                          testSampleAccurateMidi },

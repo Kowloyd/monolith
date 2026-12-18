@@ -74,6 +74,8 @@ std::vector<EditPanel::Section> sampleSections()
         { "PLAY",      ssIds ({ "mode", "interpolation", "attack", "decay", "sustain", "release", "velocity", "transpose", "fine", "start" }) },
         { "GRANULAR",  ssIds ({ "grain.position", "grain.scan", "grain.spray", "grain.size", "grain.density", "grain.pitch",
                                 "grain.pan", "grain.reverse", "grain.shape" }) },
+        { "TRANSFORM", ssIds ({ "transform.speed", "transform.formant", "transform.preserve", "transform.position",
+                                "transform.frame", "transform.width", "transform.inertia", "transform.morph" }) },
         { "FILTER/FX", ssIds ({ "filter.type", "filter.cutoff", "filter.resonance", "filter.drive", "filter.keytrack",
                                 "fx.type", "fx.drive", "fx.mix", "fx.bits", "fx.rate" }) },
         { "SPECTRAL",  spectralIds (IDs::ssSpec) },
@@ -1030,7 +1032,7 @@ void Faceplate::paint (Graphics& g)
     // Footer: version left, signature bottom right ("fifty" + bold "ONE" + superscript three).
     g.setColour (Palette::aluminium.withAlpha (0.6f));
     g.setFont (uiFont (11.0f));
-    g.drawText ("v0.10", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
+    g.drawText ("v0.11", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
     g.setFont (uiFont (11.5f, true));
     g.setColour (Palette::cashmere.withAlpha (0.8f));
     g.drawText ("PRESET", Rectangle<float> (236, 549, 60, 20), Justification::centredRight);

@@ -17,6 +17,7 @@
 #include "monolith/core/SampleFx.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1903,6 +1904,210 @@ static void testGranularStress()
     CHECK (gAudioAllocations.load() == 0, "granular playback must not allocate (%ld)", gAudioAllocations.load());
 }
 
+// ---------------------------------------------------------------------------
+// Sample Synth TRANSFORM modes (Phase 5)
+// ---------------------------------------------------------------------------
+
+static std::vector<float> sineSamples (double freq, int len, float amp = 0.5f)
+{
+    std::vector<float> x ((size_t) len);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = amp * (float) std::sin (2.0 * M_PI * freq * (double) i / 48000.0);
+    return x;
+}
+
+struct ModeRig
+{
+    ss::SampleEngine e;
+    ss::SampleParams p = exactParams (ss::Interpolation::Cubic);
+
+    ModeRig (ss::PlayMode mode, ss::SampleInstrument* inst)
+    {
+        e.prepare (48000.0f);
+        p.mode = mode;
+        p.release = 0.05f;
+        e.setParams (p);
+        e.submit (inst);
+        e.process ({ nullptr, nullptr, 0 });
+    }
+    std::vector<float> play (int note, int len, std::function<void (int)> at = {})
+    {
+        return runSample (e, len, [&] (int pos)
+        {
+            if (at) at (pos);
+            if (pos == 0) { gInAudio = true; e.noteOn (note, 1.0f); gInAudio = false; }
+        }).first;
+    }
+};
+
+static void testStretchSpeedAndPitch()
+{
+    {
+        ModeRig r (ss::PlayMode::Stretch, oneZone (makeSample (sineSamples (440.0, 48000), {}, 48000.0)));
+        r.p.transform.speed = 0.5f;
+        r.e.setParams (r.p);
+        gAudioAllocations = 0;
+        const auto x = r.play (60, 48000 * 3);
+        CHECK (gAudioAllocations.load() == 0, "stretch must not allocate on the audio thread, note-on included (%ld)", gAudioAllocations.load());
+        CHECK (rms (x, 0, 960) > 0.05, "the stretched note starts at once (first 20 ms rms %.4f)", rms (x, 0, 960));
+        CHECK (rms (x, 80000, 9600) > 0.1 && rms (x, 110000, 9600) < 0.01,
+               "half speed lasts twice as long (1.7 s: %.3f, 2.3 s: %.4f)", rms (x, 80000, 9600), rms (x, 110000, 9600));
+        const double cents = 1200.0 * std::log2 (measureFreq (x, 440.0 * 1.0003, 48000.0) / 440.0);
+        CHECK (std::fabs (cents) < 5.0, "and keeps its pitch (%.2f cents)", cents);
+    }
+    {
+        ModeRig r (ss::PlayMode::Stretch, oneZone (makeSample (sineSamples (440.0, 96000), {}, 48000.0)));
+        const auto x = r.play (72, 48000 * 2);
+        const double cents = 1200.0 * std::log2 (measureFreq (x, 880.0 * 1.0003, 48000.0) / 880.0);
+        CHECK (std::fabs (cents) < 5.0, "+12 st at normal speed sounds an octave up (%.2f cents)", cents);
+    }
+}
+
+static void testStretchPoolLimit()
+{
+    ModeRig r (ss::PlayMode::Stretch, oneZone (makeSample (sineSamples (220.0, 48000), {}, 48000.0)));
+    runSample (r.e, 256, [&] (int) { for (int k = 0; k < 12; ++k) r.e.noteOn (48 + k, 1.0f); });
+    CHECK (r.e.activeVoiceCount() == ss::SampleEngine::kTransformSlots,
+           "at most %d stretching voices at once (%d)", ss::SampleEngine::kTransformSlots, r.e.activeVoiceCount());
+    r.e.allNotesOff();
+    runSample (r.e, 4800);
+    runSample (r.e, 256, [&] (int) { r.e.noteOn (60, 1.0f); });
+    CHECK (r.e.activeVoiceCount() == 1, "processors return to the pool when their voices end");
+}
+
+static void testScanIsAWavetable()
+{
+    // A frame of noise played as a wavetable: periodic at the key's frequency.
+    Pcg32 rng (8);
+    std::vector<float> noise (48000);
+    for (auto& v : noise) v = 0.5f * rng.nextBipolar();
+    ModeRig r (ss::PlayMode::Scan, oneZone (makeSample (noise, {}, 48000.0)));
+    const auto x = r.play (69, 48000);   // A4
+    const double h1 = toneRatioDb (x, 8000, 32768, 440.0, 415.0), h2 = toneRatioDb (x, 8000, 32768, 880.0, 850.0);
+    CHECK (h1 > 20.0 && h2 > 20.0, "scan turns a frame into a 440 Hz wave for A4 (%.1f / %.1f dB above the gaps)", h1, h2);
+}
+
+static void testScrubFollowsMotion()
+{
+    ModeRig r (ss::PlayMode::Scrub, oneZone (makeSample (sineSamples (300.0, 96000), {}, 48000.0)));
+    r.p.transform.inertiaMs = 50.0f;
+    r.e.setParams (r.p);
+    const auto still = r.play (60, 48000);
+    CHECK (rms (still, 24000, 24000) < 0.005, "a resting playhead is silent (%.5f)", rms (still, 24000, 24000));
+    const auto moving = runSample (r.e, 48000, [&] (int pos)
+    {
+        r.p.transform.position = 0.3f + 0.4f * (float) pos / 48000.0f;   // a slow sweep: about real speed
+        r.e.setParams (r.p);
+    }).first;
+    CHECK (rms (moving, 12000, 24000) > 0.05, "moving it plays the recording (%.4f)", rms (moving, 12000, 24000));
+}
+
+static void testFoldStaysAroundPosition()
+{
+    std::vector<float> ramp (96000);
+    for (size_t i = 0; i < ramp.size(); ++i) ramp[i] = (float) i / 96000.0f;   // the value tells where the playhead is
+    ModeRig r (ss::PlayMode::Fold, oneZone (makeSample (ramp, {}, 48000.0)));
+    r.p.transform.position = 0.5f;
+    r.p.transform.widthMs = 50.0f;   // +-2400 samples = +-0.025
+    r.e.setParams (r.p);
+    const auto x = r.play (60, 48000 * 3);
+    float lo = 1.0f, hi = 0.0f;
+    for (size_t i = 2000; i < x.size(); ++i) { lo = std::min (lo, x[i]); hi = std::max (hi, x[i]); }
+    CHECK (lo > 0.474f && hi < 0.526f && hi - lo > 0.04f, "fold keeps the playhead within +-50 ms of the position (%.4f..%.4f)", (double) lo, (double) hi);
+    CHECK (r.e.activeVoiceCount() == 1, "and keeps playing past the recording's length");
+}
+
+static void testMorphBetweenZones()
+{
+    auto level = [] (float morph, double f)
+    {
+        auto* inst = new ss::SampleInstrument();
+        for (const double hz : { 440.0, 880.0 })
+        {
+            ss::Zone z;
+            z.sample = makeSample (sineSamples (hz, 48000), {}, 48000.0);
+            z.root = 60;
+            z.keyLo = z.keyHi = hz < 500.0 ? 60 : 61;   // C4 plays zone A, its neighbour is B
+            inst->zones.push_back (z);
+        }
+        ModeRig r (ss::PlayMode::Morph, inst);
+        r.p.transform.morph = morph;
+        r.e.setParams (r.p);
+        const auto x = r.play (60, 48000);
+        return std::make_pair (toneRatioDb (x, 12000, 32768, f, f * 1.1), rms (x, 12000, 32768));
+    };
+    const auto a = level (0.0f, 440.0), b = level (1.0f, 880.0);
+    CHECK (a.first > 20.0 && b.first > 20.0, "morph 0 plays zone A (440 Hz), 1 plays zone B (880 Hz) (%.1f / %.1f dB)", a.first, b.first);
+    auto* inst = new ss::SampleInstrument();
+    for (const double hz : { 440.0, 880.0 })
+    {
+        ss::Zone z;
+        z.sample = makeSample (sineSamples (hz, 48000), {}, 48000.0);
+        z.root = 60; z.keyLo = z.keyHi = hz < 500.0 ? 60 : 61;
+        inst->zones.push_back (z);
+    }
+    ModeRig r (ss::PlayMode::Morph, inst);
+    r.p.transform.morph = 0.5f;
+    r.e.setParams (r.p);
+    const auto x = r.play (60, 48000);
+    const double balance = 10.0 * std::log10 (goertzelPower (x, 12000, 32768, 440.0, 48000.0) / goertzelPower (x, 12000, 32768, 880.0, 48000.0));
+    CHECK (std::fabs (balance) < 6.0, "morph 0.5 holds both (440 vs 880 Hz: %.1f dB)", balance);
+    CHECK (a.second > 0.1 && b.second > 0.1, "morph keeps the level (%.3f / %.3f rms)", a.second, b.second);
+}
+
+static void testTransformRealtime()
+{
+    // Every transform mode: chords, parameter sweeps and note offs with no allocation;
+    // plus the cost of 8 stretching voices.
+    Pcg32 rng (21);
+    std::vector<float> noise (96000);
+    for (auto& v : noise) v = 0.3f * rng.nextBipolar();
+    for (int m = (int) ss::PlayMode::Stretch; m < (int) ss::PlayMode::Count; ++m)
+    {
+        auto* inst = new ss::SampleInstrument();
+        for (int k = 0; k < 2; ++k)
+        {
+            ss::Zone z;
+            z.sample = makeSample (noise, {}, 44100.0);
+            z.keyLo = k == 0 ? 0 : 64; z.keyHi = k == 0 ? 63 : 127;
+            inst->zones.push_back (z);
+        }
+        ModeRig r ((ss::PlayMode) m, inst);
+        gAudioAllocations = 0;
+        const auto x = runSample (r.e, 48000 * 2, [&] (int pos)
+        {
+            if (pos % 4800 == 0)
+            {
+                gInAudio = true;
+                r.e.noteOn (36 + (int) (rng.nextFloat() * 60.0f), 1.0f);
+                if (pos % 9600 == 0) r.e.noteOff (36 + (int) (rng.nextFloat() * 60.0f));
+                gInAudio = false;
+            }
+            r.p.transform.speed = 0.25f + 2.0f * rng.nextFloat();
+            r.p.transform.formant = 24.0f * rng.nextBipolar();
+            r.p.transform.position = rng.nextFloat();
+            r.p.transform.morph = rng.nextFloat();
+            r.p.transform.frameMs = 5.0f + 195.0f * rng.nextFloat();
+            r.p.transform.widthMs = 5.0f + 500.0f * rng.nextFloat();
+            r.e.setParams (r.p);
+        }).first;
+        float peak = 0.0f; bool finite = true;
+        for (const float v : x) { peak = std::max (peak, std::fabs (v)); finite = finite && std::isfinite (v); }
+        CHECK (gAudioAllocations.load() == 0 && finite && peak < 8.0f, "%s: no allocation, finite, bounded (alloc %ld, peak %.2f)",
+               ss::playModeName ((ss::PlayMode) m), gAudioAllocations.load(), (double) peak);
+    }
+
+    ModeRig r (ss::PlayMode::Stretch, oneZone (makeSample (noise, {}, 48000.0)));
+    r.p.transform.speed = 0.5f;
+    r.p.transform.formant = 3.0f;
+    r.e.setParams (r.p);
+    runSample (r.e, 256, [&] (int) { for (int k = 0; k < 8; ++k) r.e.noteOn (48 + 3 * k, 1.0f); });
+    const auto t0 = std::chrono::steady_clock::now();
+    runSample (r.e, 48000 * 2);
+    const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    std::printf ("    8 stretch voices: %.1f %% of one core\n", 100.0 * secs / 2.0);
+    CHECK (secs < 2.0, "8 stretching voices run faster than real time (%.2f s for 2 s)", secs);
+}
+
 int main()
 {
     struct T { const char* name; std::function<void()> fn; };
@@ -1971,6 +2176,13 @@ int main()
         { "granular: position, pitch, level",         testGranularPositionAndPitch },
         { "granular: scan through the recording",     testGranularScan },
         { "granular: random settings, no allocation", testGranularStress },
+        { "stretch: speed, pitch, instant start",     testStretchSpeedAndPitch },
+        { "stretch: processor pool limit",            testStretchPoolLimit },
+        { "scan: a frame becomes a wavetable",        testScanIsAWavetable },
+        { "scrub: sound follows motion",              testScrubFollowsMotion },
+        { "fold: reflects around the position",       testFoldStaysAroundPosition },
+        { "morph: spectral blend of two zones",       testMorphBetweenZones },
+        { "transform: real-time safety and cost",     testTransformRealtime },
     };
 
     for (const auto& t : tests)

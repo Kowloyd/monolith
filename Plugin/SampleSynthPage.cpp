@@ -370,11 +370,6 @@ SampleSynthPage::SampleSynthPage (MonolithProcessor& p, std::function<void()> on
         auto* b = subTabs.add (new TextButton (names[i]));
         b->setRadioGroupId (7301);
         b->setClickingTogglesState (true);
-        if (i == 2)
-        {
-            b->getProperties().set ("phase", "F5");   // transformations: next step of Phase 5
-            b->setEnabled (false);
-        }
         b->onClick = [this, i] { showSubPage (i); };
         addAndMakeVisible (b);
     }
@@ -458,6 +453,15 @@ SampleSynthPage::SampleSynthPage (MonolithProcessor& p, std::function<void()> on
              { "grain.density", "Density" }, { "grain.pitch", "Pitch Rnd" }, { "grain.pan", "Pan Spread" }, { "grain.reverse", "Reverse" } })
         granularControls.push_back (std::make_unique<LabeledKnob> (s, MonolithProcessor::ssId (f), title));
 
+    // ---- TRANSFORM ----
+    transformControls.push_back (std::make_unique<LabeledChoice> (s, MonolithProcessor::ssId ("mode"), "Mode"));
+    transformControls.push_back (std::make_unique<ParamToggle> (s, MonolithProcessor::ssId ("transform.preserve"), "Formant Keep"));
+    for (const auto& [f, title] : std::initializer_list<std::pair<const char*, const char*>> {
+             { "transform.speed", "Speed" }, { "transform.formant", "Formant" }, { "transform.position", "Position" },
+             { "transform.frame", "Scan Frame" }, { "transform.width", "Fold Width" }, { "transform.inertia", "Inertia" },
+             { "transform.morph", "Morph" } })
+        transformControls.push_back (std::make_unique<LabeledKnob> (s, MonolithProcessor::ssId (f), title));
+
     // ---- SPECTRAL ----
     spectralControls.push_back (std::make_unique<ParamToggle> (s, MonolithProcessor::specId (IDs::ssSpec, "on"), "Spectral"));
     spectralControls.push_back (std::make_unique<ParamToggle> (s, MonolithProcessor::specId (IDs::ssSpec, "freeze"), "Freeze"));
@@ -475,7 +479,7 @@ SampleSynthPage::SampleSynthPage (MonolithProcessor& p, std::function<void()> on
              { "fx.drive", "Drive" }, { "fx.mix", "Mix" }, { "fx.bits", "Bits" }, { "fx.rate", "Rate" } })
         fxControls.push_back (std::make_unique<LabeledKnob> (s, MonolithProcessor::ssId (f), title));
 
-    for (auto* v : { &playControls, &granularControls, &spectralControls, &fxControls })
+    for (auto* v : { &playControls, &granularControls, &transformControls, &spectralControls, &fxControls })
         for (auto& c : *v)
             addChildComponent (*c);
 
@@ -488,14 +492,15 @@ SampleSynthPage::~SampleSynthPage() { stopTimer(); }
 
 void SampleSynthPage::showSubPage (int index)
 {
-    subPage = index == 2 ? 0 : index;
+    subPage = index;
     subTabs[subPage]->setToggleState (true, dontSendNotification);
     const bool play = subPage == 0;
-    waveform.setVisible (play || subPage == 1);
+    waveform.setVisible (play || subPage == 1 || subPage == 2);
     for (auto* c : { (Component*) &zoneBox, (Component*) &loopBox, (Component*) &normaliseButton,
                      (Component*) &trimButton, (Component*) &removeButton })
         c->setVisible (play);
     for (auto& c : granularControls) c->setVisible (subPage == 1);
+    for (auto& c : transformControls) c->setVisible (subPage == 2);
     for (auto* f : fields) f->setVisible (play);
     for (auto& c : playControls) c->setVisible (play);
     for (auto& c : spectralControls) c->setVisible (subPage == 3);
@@ -644,10 +649,17 @@ void SampleSynthPage::timerCallback()
         waveform.repaint();
     }
 
-    // Granular overlay on the waveform while that page is open.
-    const bool granular = subPage == 1;
-    const float gp = granular ? processor.apvts.getRawParameterValue (MonolithProcessor::ssId ("grain.position"))->load() : -1.0f;
-    const float gs = granular ? processor.apvts.getRawParameterValue (MonolithProcessor::ssId ("grain.spray"))->load() : 0.0f;
+    // Position overlay on the waveform: grain position and spray, or the transform position.
+    const bool granular = subPage == 1, transform = subPage == 2;
+    auto raw = [this] (const char* f) { return processor.apvts.getRawParameterValue (MonolithProcessor::ssId (f))->load(); };
+    const float gp = granular ? raw ("grain.position") : transform ? raw ("transform.position") : -1.0f;
+    const float gs = granular ? raw ("grain.spray") : 0.0f;
+    const int modeNow = (int) raw ("mode");
+    if (transform && modeNow != shownMode)
+    {
+        shownMode = modeNow;
+        repaint();   // the explanation follows the mode
+    }
     if (std::fabs (gp - waveform.grainPosition) > 1.0e-4f || std::fabs (gs - waveform.grainSpray) > 1.0e-4f)
     {
         waveform.grainPosition = gp;
@@ -690,6 +702,11 @@ void SampleSynthPage::resized()
     for (size_t i = 2; i < granularControls.size(); ++i)
         granularControls[i]->setBounds (316 + (int) (i - 2) * 81, 210, 78, 124);
 
+    transformControls[0]->setBounds (316, 148, 150, 48);
+    transformControls[1]->setBounds (476, 166, 130, 28);
+    for (size_t i = 2; i < transformControls.size(); ++i)
+        transformControls[i]->setBounds (316 + (int) (i - 2) * 92, 210, 88, 124);
+
     spectralControls[0]->setBounds (316, 60, 120, 28);
     spectralControls[1]->setBounds (316, 100, 120, 28);
     for (size_t i = 2; i < spectralControls.size(); ++i)
@@ -716,6 +733,23 @@ void SampleSynthPage::paint (Graphics& g)
         g.drawFittedText (CharPointer_UTF8 ("Mode Granular: notes play a cloud of grains from the selected zones. "
                                             "The red line is the position, the shaded band the spray."),
                           Rectangle<int> (640, 146, 320, 52), Justification::centredLeft, 3);
+        rule (g, 316.0f, 960.0f, 204.0f);
+    }
+    else if (subPage == 2)
+    {
+        const char* help[] = {
+            "Mode Classic plays the zones as recorded. Choose a transform mode here.",
+            "Mode Granular: use the GRANULAR page.",
+            "Stretch: Speed changes the length, not the pitch. Formant moves the vocal colour; Formant Keep holds it when the pitch moves.",
+            "Scan: one frame at Position becomes a wavetable at the key's pitch. Scan Frame sets its length; move Position to sweep.",
+            "Scrub: the playhead follows Position with Inertia, like tape under a finger. Silent when it rests.",
+            "Fold: plays at the key's pitch and turns back at Position +- Fold Width.",
+            "Morph: blends the spectrum of this zone with the next zone. Morph 0 = this one, 1 = the next.",
+        };
+        const int m = jlimit (0, 6, shownMode);
+        g.setColour (Palette::aluminium.withAlpha (0.8f));
+        g.setFont (uiFont (11.5f));
+        g.drawFittedText (CharPointer_UTF8 (help[m]), Rectangle<int> (616, 146, 344, 56), Justification::centredLeft, 4);
         rule (g, 316.0f, 960.0f, 204.0f);
     }
     else if (subPage == 4)
