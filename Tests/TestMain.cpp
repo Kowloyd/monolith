@@ -2526,8 +2526,12 @@ static void testSawPolyRealtime()
     const auto t0 = std::chrono::steady_clock::now();
     runSaw (d, 48000 * 4);
     const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
-    std::printf ("    8-note chord, Dense, 16 saws: %.1f %% of one core\n", 100.0 * secs / 4.0);
-    CHECK (secs / 4.0 < 0.10, "8-note chord in Dense under 10 %% of one core (%.1f %%)", 100.0 * secs / 4.0);
+    // The plan's budget is for your own machine. Shared CI runners (environment variable CI set) are
+    // slower and noisy, so there the check only fails above twice the budget; the value is always printed.
+    const bool ci = std::getenv ("CI") != nullptr;
+    const double budget = ci ? 0.20 : 0.10;
+    std::printf ("    8-note chord, Dense, 16 saws: %.1f %% of one core%s\n", 100.0 * secs / 4.0, ci ? " (CI runner)" : "");
+    CHECK (secs / 4.0 < budget, "8-note chord in Dense under %.0f %% of one core (%.1f %%)", 100.0 * budget, 100.0 * secs / 4.0);
 }
 
 static void testFastTanh()
