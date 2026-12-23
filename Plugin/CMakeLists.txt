@@ -172,3 +172,14 @@ if (MONOLITH_BUILD_SOAK)
         juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
         juce::juce_recommended_config_flags)
 endif ()
+
+# The tests and tools create a whole MonolithProcessor as a local variable (a DAW always creates it
+# on the heap). It is several MB, more than Windows' default 1 MB stack (Linux and macOS give 8 MB),
+# so on MSVC these programs get a 32 MB stack. The plugin itself is not affected.
+if (MSVC)
+    foreach (tool plugin_tests showreel plugin_render soak gui_snapshot)
+        if (TARGET ${tool})
+            target_link_options (${tool} PRIVATE /STACK:33554432)
+        endif ()
+    endforeach ()
+endif ()
