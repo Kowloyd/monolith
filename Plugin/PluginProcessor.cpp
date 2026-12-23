@@ -591,7 +591,37 @@ juce::AudioProcessorValueTreeState::ParameterLayout MonolithProcessor::createLay
                              { return (v > 0.0f ? "+" : "") + String (juce::roundToInt (v * 100.0f)) + " %"; })));
     }
 
-    return { p.begin(), p.end() };
+    // The DAW sees the parameters grouped by engine. IDs do not change (VST3 and AU automation
+    // are keyed by ID), only the folders the host shows.
+    struct GroupDef { const char* id; const char* name; };
+    static constexpr GroupDef kGroups[] = {
+        { "global", "Global" }, { "engine1", "Engine One" }, { "events", "Sound Events" },
+        { "sample", "Sample Synth" }, { "supersaw", "SuperSaw" }, { "mod", "Modulation" },
+    };
+    auto groupOf = [] (const String& id) -> int
+    {
+        if (id.startsWith ("event.") || id.startsWith ("events.") || id.startsWith ("mix.events.")) return 2;
+        if (id.startsWith ("matter.") || id.startsWith ("e1.") || id.startsWith ("mix.e1.") || id.startsWith ("route.e1.")) return 1;
+        if (id.startsWith ("ss.") || id.startsWith ("mix.ss.") || id.startsWith ("route.ss.")) return 3;
+        if (id.startsWith ("sw.") || id.startsWith ("mix.sw.") || id.startsWith ("route.sw.")) return 4;
+        if (id.startsWith ("mod.")) return 5;
+        return 0;   // global.*, master.*
+    };
+    std::vector<std::unique_ptr<AudioProcessorParameterGroup>> groups;
+    for (const auto& g : kGroups)
+        groups.push_back (std::make_unique<AudioProcessorParameterGroup> (g.id, g.name, "|"));
+    std::vector<bool> used (groups.size(), false);
+    for (auto& prm : p)
+    {
+        const int g = groupOf (prm->getParameterID());
+        used[(size_t) g] = true;
+        groups[(size_t) g]->addChild (std::move (prm));
+    }
+    AudioProcessorValueTreeState::ParameterLayout layout;
+    for (size_t g = 0; g < groups.size(); ++g)
+        if (used[g])
+            layout.add (std::move (groups[g]));
+    return layout;
 }
 
 MonolithProcessor::MonolithProcessor()

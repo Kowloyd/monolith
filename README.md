@@ -1,17 +1,17 @@
 # MONOLITH
 
-Hibridna radna stanica za filmski sound design, za ličnu upotrebu.
-Verzija 0.10: **Engine One** (MATTER, fizička simulacija materijala), **Sound Events** (IMPACT, BOOM / SUB DROP, RISER),
-mikser sa volumenom po engine-u, posebni izlazi po engine-u (multi-out), master limiter i novi okvir GUI-ja:
-kartice za sve engine-e, stranica MIXER i EDIT prozor za detaljno podešavanje. Novo u 0.5: **filter za Engine One**
-(Low/High Pass 12 i 24 dB, Band Pass, Notch, Ladder 24 sa samooscilacijom, Drive, Key Track) i stranica **MOD**:
-dva LFO-a (7 oblika, slobodni ili vezani za tempo), modulacioni envelope (ADSR) i matrica sa 8 slotova.
-Novo u 0.6: **spektralni modul u svakom engine-u** (Engine One i Sound Events posebno, prekidač SPECTRAL na stranici
-engine-a, sve kontrole u EDIT → SPECTRAL) i EDIT prozor podijeljen u sekcije.
-Novo u 0.7: **preseti** (traka PRESET na dnu panela). Novo u 0.8: **MPE** (izbornik pored lampice ACTIVE). Novo u 0.9: **analogna sekcija Engine One** (Faza 3). Novo u 0.10: **Sample Synth**, dio 1 (Faza 4).
-Novo u 0.11: Sample Synth **GRANULAR i TRANSFORM** (Faza 5). Novo u 0.12: **SUPERSAW** engine (Faza 6). Sva tri engine-a su gotova.
-Novo u 0.13: **MIDI ruter** (opseg tipki i kanal po engine-u), **Sound Events slojevi na sva tri engine-a**,
-**banke i kategorije preseta** sa browserom (Faza 7).
+Hibridna radna stanica za filmski sound design, za ličnu upotrebu. **Verzija 1.0**: sve faze iz plana su urađene.
+
+- **Engine One**: MATTER (fizička simulacija materijala), analogna sekcija (dva CEM-style oscilatora, sync, Poly-Mod,
+  ladder filter) i način ANALOG → BODY.
+- **Sample Synth**: zone, petlje, round-robin, granular i transformacije (Stretch, Scan, Scrub, Fold, Morph).
+- **SuperSaw**: do 16 pila, šest konfiguracija, filteri LP/HP/BP.
+- **Sound Events**: IMPACT, BOOM / SUB DROP, RISER, sa slojevima koji mogu svirati i sva tri engine-a.
+- Mikser sa posebnim izlazom po engine-u, master limiter, spektralni modul u svakom engine-u, modulaciona matrica,
+  MPE, MIDI ruter (opseg tipki i kanal po engine-u), preseti sa bankama i kategorijama.
+
+Šta se mijenjalo po verzijama: [CHANGELOG.md](CHANGELOG.md). Završno testiranje na macOS-u / Logic-u, 24-satni test
+i Windows: [TESTING.md](TESTING.md).
 
 Jedan kod za sve platforme:
 
@@ -25,11 +25,18 @@ Jedan kod za sve platforme:
 
 ```
 MONOLITH/
-├─ Core/              DSP jezgro: čisti C++20, bez JUCE-a i bez OS koda (header-only)
-├─ Engines/Matter/    MATTER engine: materijali, oblici, modalna sinteza, glasovi
-├─ Plugin/            JUCE sloj: AU/VST3/Standalone, parametri, GUI, logo
-├─ Tests/             testovi DSP-a (bez dodatnih biblioteka)
-├─ Tools/render_cli/  renderuje MATTER demo u WAV, bez JUCE-a i bez DAW-a
+├─ Core/               DSP jezgro: čisti C++20, bez JUCE-a i bez OS koda (header-only)
+├─ Engines/Matter/     MATTER: materijali, oblici, modalna sinteza, glasovi
+├─ Engines/Analog/     analogna sekcija Engine One
+├─ Engines/Events/     Sound Events (IMPACT, BOOM, RISER)
+├─ Engines/Sample/     Sample Synth (zone, granular, transformacije)
+├─ Engines/SuperSaw/   SuperSaw
+├─ Plugin/             JUCE sloj: AU/VST3/Standalone, parametri, GUI, preseti, biblioteka uzoraka
+├─ ThirdParty/         Signalsmith Stretch i Linear (MIT), sa licencama
+├─ Tests/              testovi DSP-a i plugina (bez dodatnih biblioteka)
+├─ Tools/render_cli/   renderuje MATTER demo u WAV, bez JUCE-a i bez DAW-a
+├─ Tools/showreel/     demo kroz cijeli plugin (`showreel out.wav [supersaw]`)
+├─ Tools/soak/         ubrzani test izdržljivosti (opciono, `-DMONOLITH_BUILD_SOAK=ON`)
 └─ Tools/gui_snapshot/ renderuje GUI u PNG (opciono)
 ```
 

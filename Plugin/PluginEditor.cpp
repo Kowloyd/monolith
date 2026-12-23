@@ -1209,7 +1209,7 @@ void Faceplate::paint (Graphics& g)
     // Footer: version left, signature bottom right ("fifty" + bold "ONE" + superscript three).
     g.setColour (Palette::aluminium.withAlpha (0.6f));
     g.setFont (uiFont (11.0f));
-    g.drawText ("v0.13", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
+    g.drawText ("v1.0", Rectangle<float> (40, 552, 60, 20), Justification::centredLeft);
     g.setFont (uiFont (11.5f, true));
     g.setColour (Palette::cashmere.withAlpha (0.8f));
     g.drawText ("PRESET", Rectangle<float> (236, 549, 60, 20), Justification::centredRight);
