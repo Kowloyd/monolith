@@ -29,8 +29,11 @@ jobs:
         run: |
           $exe = Get-ChildItem -Recurse -Path build -Filter plugin_tests.exe | Select-Object -First 1
           if (-not $exe) { Write-Error "plugin_tests.exe not found"; exit 1 }
+          Write-Host "running $($exe.FullName)"
           & $exe.FullName
-          exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          Write-Host ("plugin_tests exit code: {0} (0x{0:X8})" -f $code)
+          exit $code
 
       - name: Upload VST3 and Standalone
         if: always()

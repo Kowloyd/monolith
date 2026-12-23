@@ -1420,6 +1420,7 @@ static void testEditorLifecycle()
 
 int main()
 {
+    std::setvbuf (stdout, nullptr, _IONBF, 0);   // unbuffered: nothing is lost if a test crashes
     ScopedJuceInitialiser_GUI init;
 
     struct T { const char* name; std::function<void()> fn; };
