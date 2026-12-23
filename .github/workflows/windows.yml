@@ -1,0 +1,43 @@
+# MONOLITH — Windows build (Visual Studio 2022, x64): plugin, DSP tests, plugin tests.
+# Runs on every push to main and by hand (Actions tab -> Windows build -> Run workflow).
+# The built VST3 and Standalone are attached to the run as "MONOLITH-Windows".
+name: Windows build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (downloads JUCE 9.0.5)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: DSP tests
+        run: build\Tests\Release\monolith_tests.exe
+
+      - name: Plugin tests
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse -Path build -Filter plugin_tests.exe | Select-Object -First 1
+          if (-not $exe) { Write-Error "plugin_tests.exe not found"; exit 1 }
+          & $exe.FullName
+          exit $LASTEXITCODE
+
+      - name: Upload VST3 and Standalone
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MONOLITH-Windows
+          path: |
+            build/Plugin/MONOLITH_artefacts/Release/VST3
+            build/Plugin/MONOLITH_artefacts/Release/Standalone
+          if-no-files-found: warn
