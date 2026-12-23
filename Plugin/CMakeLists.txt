@@ -97,7 +97,7 @@ if (MONOLITH_BUILD_PLUGIN_TESTS)
         Widgets.cpp
         MonolithLookAndFeel.cpp)
     target_include_directories (plugin_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_definitions (plugin_tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_compile_definitions (plugin_tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 _USE_MATH_DEFINES)   # M_PI on MSVC
     target_link_libraries (plugin_tests PRIVATE
         monolith::matter monolith::events monolith::analog monolith::sample monolith::supersaw monolith_assets
         juce::juce_audio_processors juce::juce_audio_formats juce::juce_gui_basics
